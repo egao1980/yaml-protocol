@@ -401,12 +401,15 @@ same single."
 ;;; Re-check with PyYAML whenever the fixture has to change.
 
 (defparameter *pyyaml-values*
+  ;; Not least-positive-double-float: SBCL prints that denormal as 5.0e-324
+  ;; on arm64 and 4.9406564584124654e-324 on x86-64. Both read back to it
+  ;; (the double round-trip test covers it), but the bytes differ.
   (list "-" "- a" "?" "? a" "%x" "@x" "`x" "-x" "?x" ":" "---" "..."
         "yes" "No" "on" "OFF" "=" "1_000" "0b101" "017" "1:20" ".5" "1e3"
         "1.0e+20" "~" "null" "true" "0x1F" "0o17" ".inf" ".nan"
         " a" "a " "a: b" "a #b" "x" "y" "a b" "é"
         0.1d0 -1.5d0 1d20 1d-7 -0d0 123456789.125d0
-        most-positive-double-float least-positive-double-float
+        most-positive-double-float
         float-features:double-float-positive-infinity 1.5f0))
 
 (defun %pyyaml-fixture ()
