@@ -198,3 +198,58 @@
                   (ok (%lisp= (%read-json (%slurp in-json-path))
                               (decode in-yaml))
                       (format nil "~A json" id))))))))))
+
+;;; Encoder conformance: every valid case with a non-empty in.json.
+;;; decode in.yaml → encode (:block, and native :json) → decode again
+;;; must equal in.json (the same %LISP= check as above).  :block output
+;;; must end with exactly one newline (yaml-protocol#11).
+
+(defparameter *encode-skips*
+  '()
+  "Suite ids the encoder check skips, as (ID . REASON).  Every skip
+states why the case cannot round-trip; an encoder bug is fixed, not
+listed here.")
+
+(defun %suite-json-text (dir)
+  (let* ((path (merge-pathnames "in.json" dir))
+         (js (and (probe-file path) (%slurp path))))
+    (and js
+         (find-if-not (lambda (c)
+                        (member c '(#\Space #\Tab #\Newline #\Return)))
+                      js)
+         js)))
+
+(defun %one-final-newline-p (text)
+  (let ((n (length text)))
+    (and (plusp n)
+         (char= #\Newline (char text (1- n)))
+         (or (= n 1) (char/= #\Newline (char text (- n 2)))))))
+
+(deftest yaml-test-suite-encode-round-trip
+  "Every valid suite case with in.json survives encode → decode."
+  (let ((ran 0)
+        (skipped 0))
+    (dolist (row *suite-cases*)
+      (destructuring-bind (id dir) row
+        (let ((js (%suite-json-text dir))
+              (skip (assoc id *encode-skips* :test #'string=)))
+          (cond
+            ((or (probe-file (merge-pathnames "error" dir)) (null js)))
+            (skip (incf skipped))
+            (t
+             (incf ran)
+             (testing id
+               (let* ((expected (%read-json js))
+                      (value (decode (%slurp (merge-pathnames "in.yaml" dir))))
+                      (block (encode value :style :block))
+                      (json (let ((json:*json-backend* nil))
+                              (encode value :style :json))))
+                 (ok (%one-final-newline-p block)
+                     (format nil "~A :block final newline: ~S" id block))
+                 (ok (%lisp= expected (decode block))
+                     (format nil "~A :block round-trip~%~A" id block))
+                 (ok (%lisp= expected (decode json))
+                     (format nil "~A :json round-trip~%~A" id json)))))))))
+    (ok (plusp ran) (format nil "~D cases encoded, ~D skipped" ran skipped))
+    (ok (= skipped (length *encode-skips*))
+        "every listed skip names a real case")))

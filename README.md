@@ -75,6 +75,7 @@ Vendored corpus: [yaml-test-suite](https://github.com/yaml/yaml-test-suite) tag 
 - `error` present → `parse-events` must signal `yaml-parse-error`
 - else `format-events` must match `test.event`
 - `in.json` present → composed value must match that JSON
+- encoder check (`yaml-test-suite-encode-round-trip`): every valid case with a non-empty `in.json` is decoded, encoded as `:block` and as native `:json`, decoded again, and must still match `in.json`; `:block` output must end with exactly one newline. 274 cases run, none skipped (`*encode-skips*` lists any skip with its reason).
 
 ## License
 
