@@ -52,7 +52,9 @@ Anchors are registered **before** a collection is filled, so `&a [1, *a]` and `&
 
 **Encode (`:block`)** walks twice: count `eq` hits, assign `idN` to objects seen ≥2 times, then emit with a **visited set** — first time `&idN`, later `*idN`. `:style :json` has no aliases: a cycle (`graph-cyclic-p`, gray/visited set) is `yaml-encode-error`. Do not walk a composed value without a seen table.
 
-Block output has no trailing whitespace (yamllint `trailing-spaces` clean). A scalar, `{}`, `[]` or `*idN` goes on its key's line as `key: value`. A nested mapping or sequence goes below as `key:` + newline; a shared one keeps its anchor on the key's line (`key: &id1`).
+Block output has no trailing whitespace (yamllint `trailing-spaces` clean). A scalar, `{}`, `[]` or `*idN` goes on its key's line as `key: value`. A nested mapping or sequence goes below as `key:` + newline; a shared one keeps its anchor on the key's line (`key: &id1`). A block document ends with exactly one newline (yamllint `new-line-at-end-of-file`, like PyYAML's `dump`); `:style :json` adds none.
+
+Strings are plain only when both this decoder (YAML 1.2 Core) and a YAML 1.1 reader such as PyYAML read them back as the same string. Otherwise they are double-quoted: an indicator first (`- `, `? `, `: `, `%`, `@`, `` ` ``, `&`, `*`, `!`, `|`, `>`, quotes, brackets, `#`), `:`, `#` or `,` anywhere, `---` / `...`, a leading or trailing blank, control characters (written as `\uXXXX`), anything Core resolves to null/bool/number (`~`, `true`, `.5`, `1e3`, `.inf`), and 1.1 extras (`yes`/`no`/`on`/`off`, `=`, `<<`, `1_000`, `0b1`, `017`). Floats print their shortest digits with a `.` and a signed exponent (`0.1`, `1.0e+20`, `.inf`, `-.inf`, `.nan`): a double decodes back `eql`; a single (`1.5`, not `1.5f0`) decodes as the double of those digits.
 
 `:object-class` is optional and runs **after** compose, **once per document root**:
 

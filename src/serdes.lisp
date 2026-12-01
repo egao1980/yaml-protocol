@@ -71,7 +71,9 @@
       (write-char #\Newline out))
     (setf (yaml-stream-first-p stream) nil)
     (encode value :stream out :style *default-yaml-style*)
-    (write-char #\Newline out)
+    ;; :block output already ends with a newline (yaml-protocol#11).
+    (unless (eq *default-yaml-style* :block)
+      (write-char #\Newline out))
     value))
 
 (defun use-yaml-serdes-backend ()

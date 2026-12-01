@@ -122,7 +122,12 @@
            (json-protocol:encode value :stream stream)
            (%emit value stream #'emit-json)))
       (:block
-       (%emit value stream #'emit-block)))))
+       ;; yaml-protocol#11: a block document ends with one newline, as
+       ;; PyYAML's dump does (yamllint new-line-at-end-of-file).
+       (%emit value stream
+              (lambda (value stream)
+                (emit-block value stream)
+                (write-char #\Newline stream)))))))
 
 (defun use-yaml-backend ()
   (setf *yaml-backend* (make-yaml-backend)))
