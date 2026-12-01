@@ -159,15 +159,12 @@
            (nan-p (x)
              (or (string= x ".nan") (string= x ".NaN") (string= x ".NAN"))))
       (cond
-        ((inf-p s)
-         (let ((s (find-symbol "DOUBLE-FLOAT-POSITIVE-INFINITY")))
-           (if (and s (boundp s)) (symbol-value s) most-positive-double-float)))
-        ((ninf-p s)
-         (let ((s (find-symbol "DOUBLE-FLOAT-NEGATIVE-INFINITY")))
-           (if (and s (boundp s)) (symbol-value s) most-negative-double-float)))
-        ((nan-p s)
-         (let ((s (find-symbol "DOUBLE-FLOAT-NAN")))
-           (if (and s (boundp s)) (symbol-value s) nil)))
+        ;; FIND-SYMBOL in *PACKAGE* never found the implementation's
+        ;; infinities, so .inf read as MOST-POSITIVE-DOUBLE-FLOAT
+        ;; (yaml-protocol#10).  float-features gives portable IEEE values.
+        ((inf-p s) float-features:double-float-positive-infinity)
+        ((ninf-p s) float-features:double-float-negative-infinity)
+        ((nan-p s) float-features:double-float-nan)
         (t
          (let ((dot-or-exp nil)
                (ok t))
@@ -328,11 +325,21 @@
            do (merge-mapping dest (aref src i))))
     (t (error 'yaml-parse-error :message "<< merge value must be a mapping"))))
 
+(defvar +merge-key+ (make-symbol "<<")
+  "Composer stand-in for a plain `<<' mapping key (the merge key).")
+
+(defun %merge-key-scalar-p (value tag style)
+  "YAML merge key: a plain, untagged `<<' (or one tagged !!merge)."
+  (and (equal value "<<")
+       (or (and (null tag) (eq style :plain))
+           (equal tag "tag:yaml.org,2002:merge"))))
+
 (defun assign-map-entry (ht key val)
-  (let ((k (stringify-key key)))
-    (if (and (stringp k) (string= k "<<"))
-        (merge-mapping ht val)
-        (setf (gethash k ht) val))))
+  "KEY is +MERGE-KEY+ only for a plain, untagged `<<' key: that merges.
+A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
+  (if (eq key +merge-key+)
+      (merge-mapping ht val)
+      (setf (gethash (stringify-key key) ht) val)))
 
 (defun %resolve-scalar-raw (raw tag style)
   (let ((raw (or raw "")))
@@ -442,8 +449,8 @@
          val))
       (:scalar
        (%c-bind c i (%resolve-scalar-raw (%c-value c i)
-                                        (%c-tag c i)
-                                        (%c-style c i))))
+                                         (%c-tag c i)
+                                         (%c-style c i))))
       (:sequence-start
        (let ((items (make-array 0 :adjustable t :fill-pointer 0)))
          (%c-bind c i items)
@@ -455,9 +462,17 @@
        (let ((ht (make-hash-table :test #'equal)))
          (%c-bind c i ht)
          (loop until (eq (%c-peek c) :mapping-end)
-               do (assign-map-entry ht (%compose-node c) (%compose-node c)))
+               do (assign-map-entry ht (%compose-key c) (%compose-node c)))
          (%c-expect c :mapping-end)
          ht)))))
+
+(defun %compose-key (c)
+  "A mapping key: +MERGE-KEY+ for a plain `<<', else the composed node."
+  (let ((j (composer-index c)))
+    (if (and (eq (%c-peek c) :scalar)
+             (%merge-key-scalar-p (%c-value c j) (%c-tag c j) (%c-style c j)))
+        (progn (%c-next c) +merge-key+)
+        (%compose-node c))))
 
 (defun compose-events (events &key all)
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
@@ -562,7 +577,14 @@
   (setf (live-composer-root live) :empty))
 
 (defun live-scalar (live value anchor tag style)
-  (live-place live (live-bind live (%resolve-scalar-raw value tag style) anchor)))
+  (let ((frame (car (live-composer-stack live))))
+    (if (and frame
+             (eq (lframe-kind frame) :map)
+             (lframe-want-key frame)
+             (%merge-key-scalar-p value tag style))
+        (live-place live +merge-key+)
+        (live-place live (live-bind live (%resolve-scalar-raw value tag style)
+                                    anchor)))))
 
 (defun live-alias (live name)
   (let ((val (gethash name (live-composer-anchors live) :missing)))

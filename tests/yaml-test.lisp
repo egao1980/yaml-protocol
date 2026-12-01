@@ -274,3 +274,185 @@
   (ok (subtypep 'yaml-parse-error 'json:json-parse-error))
   (ok (subtypep 'yaml-encode-error 'json:json-encode-error))
   (ok (signals (decode "[") 'json:json-parse-error)))
+
+;;; yaml-protocol#10: plain scalars that must be quoted, and floats.
+
+(defparameter *tricky-strings*
+  (list
+   ;; [126] ns-plain-first indicators
+   "-" "- a" "-	a" "?" "? a" ":" ": a" "%x" "@x" "`x"
+   "&a" "*a" "!a" "|" ">" "'a" "\"a" "#a" "[a" "]" "{a" "}" ","
+   ;; indicators inside
+   "a: b" "a #b" "a:b" "a#b" "a,b" "a[b]"
+   ;; plain is fine here
+   "-x" "?x" "a-b" "a b" "x" "y" "n" "Ada"
+   ;; document markers
+   "---" "--- a" "..." "... a"
+   ;; spaces, empty, controls, line breaks
+   "" " " " a" "a " "	a" "a	" "a
+b" "a
+" (string (code-char 7)) (string (code-char 0)) (format nil "a~Cb" (code-char #x85))
+   (format nil "a~Cb" (code-char #x2028)) (string (code-char #xfeff))
+   "\\" "a\\b" "\"" "'" "é" "日本"
+   ;; Core schema null / bool / int / float
+   "~" "null" "Null" "NULL" "true" "True" "FALSE" "false"
+   "0" "-1" "+1" "0x1F" "0o17" "1.5" ".5" "-.5" "1e3" "1E3" "1.0e+20"
+   ".inf" "-.inf" "+.inf" ".Inf" ".NaN" ".nan"
+   ;; YAML 1.1 (PyYAML) extras
+   "yes" "No" "on" "OFF" "=" "<<" "1_000" "0b101" "017" "1:20"
+   ;; look numeric to nobody
+   "1st" "e3" "." "-." "1.2.3" "0x" "inf" "nan")
+  "Strings that must come back as themselves from DECODE (ENCODE s).")
+
+(defparameter *tricky-doubles*
+  (list 0d0 -0d0 1d0 -1.5d0 0.1d0 (/ 1d0 3) 1d20 1d-7 123456789.125d0
+        most-positive-double-float least-positive-double-float
+        least-positive-normalized-double-float most-negative-double-float
+        float-features:double-float-positive-infinity
+        float-features:double-float-negative-infinity))
+
+(defparameter *tricky-singles*
+  (list 0f0 1.5f0 0.1f0 -2.25f0 1f20 1f-7 (/ 1f0 3)
+        most-positive-single-float least-positive-single-float))
+
+(defun %roundtrip-places (x)
+  "X as a mapping value, as a mapping key (strings only) and as a
+sequence item, encoded :block and decoded back."
+  (let ((as-value (make-hash-table :test #'equal))
+        (as-key (make-hash-table :test #'equal)))
+    (setf (gethash "k" as-value) x)
+    (when (stringp x)
+      (setf (gethash x as-key) 1))
+    (list :value (gethash "k" (decode (encode as-value)))
+          :key (when (stringp x)
+                 (loop for k being the hash-keys of (decode (encode as-key))
+                       collect k))
+          :item (aref (decode (encode (vector x))) 0)
+          :root (decode (encode x)))))
+
+(deftest encode-tricky-strings-round-trip
+  "decode (encode s) = s for strings that need quoting (#10)."
+  (dolist (s *tricky-strings*)
+    (destructuring-bind (&key value key item root) (%roundtrip-places s)
+      (ok (and (equal s value) (equal (list s) key) (equal s item)
+               (equal s root))
+          (format nil "~S: ~S => value ~S key ~S item ~S root ~S~%~A"
+                  s (encode (vector s)) value key item root
+                  (encode (vector s)))))))
+
+(deftest encode-plain-when-safe
+  "Plain strings stay plain: no quotes where YAML needs none."
+  (ok (string= (format nil "- -x~%- a b~%- x~%- y~%- Ada~%")
+               (encode (vector "-x" "a b" "x" "y" "Ada"))))
+  (ok (string= (format nil "- \"-\"~%- \"- a\"~%- \"?\"~%- \"%x\"~%- \"@x\"~%- \"`x\"~%")
+               (encode (vector "-" "- a" "?" "%x" "@x" "`x")))))
+
+(deftest encode-doubles-round-trip-exactly
+  "A DOUBLE-FLOAT decodes back EQL (bit-exact, -0.0 and infinities too)."
+  (dolist (x *tricky-doubles*)
+    (destructuring-bind (&key value item root &allow-other-keys)
+        (%roundtrip-places x)
+      (ok (and (eql x value) (eql x item) (eql x root))
+          (format nil "~S => ~S: ~S ~S ~S" x (encode x) value item root))))
+  (ok (string= (format nil "- 0.1~%- 1.0e+20~%- 1.0e-7~%- -0.0~%- .inf~%- -.inf~%")
+               (encode (vector 0.1d0 1d20 1d-7 -0d0
+                               float-features:double-float-positive-infinity
+                               float-features:double-float-negative-infinity)))))
+
+(deftest encode-singles-without-exponent-marker
+  "A SINGLE-FLOAT prints its own shortest digits (1.5, not 1.5f0).  It
+decodes as the DOUBLE-FLOAT of those digits, which coerces back to the
+same single."
+  (ok (string= (format nil "k: 1.5~%")
+               (let ((h (make-hash-table :test #'equal)))
+                 (setf (gethash "k" h) 1.5f0)
+                 (encode h))))
+  (dolist (x *tricky-singles*)
+    (let ((d (decode (encode x))))
+      (ok (and (typep d 'double-float) (eql x (coerce d 'single-float)))
+          (format nil "~S => ~S => ~S" x (encode x) d)))))
+
+(deftest decode-special-floats-and-merge-key
+  ".inf / .nan decode to IEEE values; only a plain << merges."
+  (ok (eql float-features:double-float-positive-infinity (decode ".inf")))
+  (ok (eql float-features:double-float-negative-infinity (decode "-.Inf")))
+  (let ((nan (decode ".nan")))
+    (ok (and (floatp nan) (float-features:float-nan-p nan)))
+    (ok (string= (format nil ".nan~%") (encode nan))))
+  (ok (equalp '(("<<" . 1))
+              (let ((h (decode (format nil "\"<<\": 1~%"))))
+                (loop for k being the hash-keys of h using (hash-value v)
+                      collect (cons k v)))))
+  (let ((h (decode (format nil "base: &b {x: 1}~%m:~%  <<: *b~%  y: 2~%"))))
+    (ok (= 1 (gethash "x" (gethash "m" h))))
+    (ok (null (nth-value 1 (gethash "<<" (gethash "m" h)))))))
+
+(deftest encode-json-style-floats
+  "Native :json style uses the same float digits; no NaN / infinity."
+  (let ((json:*json-backend* nil))
+    (ok (string= "[1.5,0.1,1.0e+20]" (encode (vector 1.5f0 0.1d0 1d20) :style :json)))
+    (ok (signals (encode (vector float-features:double-float-positive-infinity) :style :json)
+          'yaml-encode-error))))
+
+;;; PyYAML cross-check.  tests/fixtures/pyyaml-crosscheck.yaml is this
+;;; encoder's output for *PYYAML-VALUES*, checked with PyYAML 6.0.4:
+;;; yaml.safe_load(fixture) == the same values, -0.0 sign included.
+;;; *TRICKY-STRINGS* were checked the same way, as items and as keys.
+;;; Re-check with PyYAML whenever the fixture has to change.
+
+(defparameter *pyyaml-values*
+  ;; Not least-positive-double-float: SBCL prints that denormal as 5.0e-324
+  ;; on arm64 and 4.9406564584124654e-324 on x86-64. Both read back to it
+  ;; (the double round-trip test covers it), but the bytes differ.
+  (list "-" "- a" "?" "? a" "%x" "@x" "`x" "-x" "?x" ":" "---" "..."
+        "yes" "No" "on" "OFF" "=" "1_000" "0b101" "017" "1:20" ".5" "1e3"
+        "1.0e+20" "~" "null" "true" "0x1F" "0o17" ".inf" ".nan"
+        " a" "a " "a: b" "a #b" "x" "y" "a b" "é"
+        0.1d0 -1.5d0 1d20 1d-7 -0d0 123456789.125d0
+        most-positive-double-float
+        float-features:double-float-positive-infinity 1.5f0))
+
+(defun %pyyaml-fixture ()
+  (let ((text (uiop:read-file-string
+               (asdf:system-relative-pathname
+                "yaml-protocol" "tests/fixtures/pyyaml-crosscheck.yaml"))))
+    ;; Drop the leading comment lines.
+    (subseq text (search (format nil "~%-") text :from-end nil))))
+
+(deftest encode-matches-pyyaml-fixture
+  "Output is byte-for-byte the PyYAML-checked fixture (#10, #11)."
+  (let ((fixture (string-left-trim '(#\Newline) (%pyyaml-fixture)))
+        (out (encode (coerce *pyyaml-values* 'vector))))
+    (ok (string= fixture out) out)
+    (ok (every (lambda (a b)
+                 (if (floatp a) (= a b) (equal a b)))
+               *pyyaml-values* (decode fixture)))))
+
+;;; yaml-protocol#11: a block document ends with exactly one newline.
+
+(deftest block-encode-final-newline
+  (flet ((one-final-newline-p (text)
+           (and (plusp (length text))
+                (char= #\Newline (char text (1- (length text))))
+                (or (= 1 (length text))
+                    (char/= #\Newline (char text (- (length text) 2)))))))
+    (dolist (v (list (decode "{name: Ada, langs: [lisp, ml]}")
+                     (vector 1 (vector 2 3)) 1 "a" "" :null
+                     (make-hash-table) #()))
+      (let ((text (encode v)))
+        (ok (one-final-newline-p text) (format nil "~S" text))))
+    (ok (string= (format nil "langs:~%  - lisp~%  - ml~%name: Ada~%")
+                 (encode (decode "{name: Ada, langs: [lisp, ml]}"))))
+    (ok (string= (format nil "1~%") (encode 1)))
+    (ok (string= (format nil "a: 1~%")
+                 (with-output-to-string (s)
+                   (encode (decode "{a: 1}") :stream s))))
+    (let ((json:*json-backend* nil))
+      (ok (string= "{\"a\":1}" (encode (decode "{a: 1}") :style :json))))))
+
+(deftest serdes-stream-one-newline-per-document
+  (ok (string= (format nil "1~%---~%a: 2~%")
+               (with-output-to-string (o)
+                 (let ((out (serdes-protocol:make-output-stream o :format :yaml)))
+                   (serdes-protocol:stream-encode-value out 1)
+                   (serdes-protocol:stream-encode-value out (decode "{a: 2}")))))))

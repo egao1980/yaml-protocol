@@ -121,22 +121,73 @@ line.  Any other nested container goes below as `key:' + newline."
         (t nil))
     (remhash value visiting)))
 
+(defun %plain-blank-p (c)
+  (or (char= c #\Space) (char= c #\Tab)))
+
+(defun %nonprintable-char-p (c)
+  "C0/C1 controls (but tab), DEL, BOM, and the YAML 1.1 line breaks
+NEL / LS / PS.  These are always written as escapes in a quoted scalar."
+  (let ((code (char-code c)))
+    (and (/= code 9)
+         (or (< code #x20)
+             (<= #x7f code #x9f)
+             (= code #x2028) (= code #x2029) (= code #xfeff)))))
+
+(defun %plain-forbidden-char-p (c)
+  "Characters that never go into a plain scalar.  Flow indicators,
+`:' and `#' anywhere is stricter than YAML 1.2 needs (only `: ' and
+` #' break a plain scalar) but keeps flow context and old readers safe."
+  (or (%nonprintable-char-p c)
+      (find c ":#&*!|>'\"{}[],")))
+
+(defun %plain-bad-start-p (s)
+  "[126] ns-plain-first: S may not start with an indicator.  `-', `?'
+and `:' are fine when a non-blank follows; `%', `@' and the backquote
+never are.  `---' / `...' would read as document markers at the root."
+  (let ((c (char s 0))
+        (n (length s)))
+    (or (find c "%@`")
+        (and (find c "-?:")
+             (or (= n 1) (%plain-blank-p (char s 1))))
+        (and (>= n 3)
+             (or (string= s "---" :end1 3)
+                 (string= s "..." :end1 3))))))
+
+(defun %yaml11-special-p (s)
+  "T when a YAML 1.1 reader (PyYAML safe_load) would not read S as a
+string: 1.1 booleans (yes/no/on/off; like PyYAML, not y/n, so `x' / `y'
+keys stay plain), the `=' value and `<<' merge keys, and anything
+number-like (1_000, 0b1, 017, 1e3, .5).  The number test is loose on
+purpose: an optional sign, then a digit or `.', then only digits, hex
+letters, `_', `.', `+', `-', `x' / `o'."
+  (or (member s '("yes" "Yes" "YES" "no" "No" "NO"
+                  "on" "On" "ON" "off" "Off" "OFF" "=" "<<")
+              :test #'string=)
+      (let* ((start (if (find (char s 0) "+-") 1 0))
+             (n (length s)))
+        (and (< start n)
+             (or (digit-char-p (char s start))
+                 (char= (char s start) #\.))
+             (some #'digit-char-p s)
+             (every (lambda (c)
+                      (or (digit-char-p c 16) (find c "_.+-xXoO")))
+                    (subseq s start))))))
+
 (defun %safe-plain-p (s)
+  "T when S can be written as a plain scalar and read back as the same
+string, by this decoder (YAML 1.2 Core) and by YAML 1.1 readers such as
+PyYAML (yaml-protocol#10).  Over-quoting is safe; under-quoting is not."
   (and (plusp (length s))
-       (not (find-if (lambda (c)
-                       (or (char= c #\Newline) (char= c #\Return)
-                           (char= c #\:) (char= c #\#) (char= c #\&)
-                           (char= c #\*) (char= c #\!) (char= c #\|)
-                           (char= c #\>) (char= c #\') (char= c #\")
-                           (char= c #\{) (char= c #\}) (char= c #\[)
-                           (char= c #\]) (char= c #\,)))
-                     s))
-       (not (s-space-p (char s 0)))
-       (not (s-space-p (char s (1- (length s)))))
-       (let ((resolved (resolve-plain s)))
-         (stringp resolved))))
+       (not (find-if #'%plain-forbidden-char-p s))
+       (not (%plain-blank-p (char s 0)))
+       (not (%plain-blank-p (char s (1- (length s)))))
+       (not (%plain-bad-start-p s))
+       (not (%yaml11-special-p s))
+       (stringp (resolve-plain s))))
 
 (defun %emit-quoted (s stream)
+  "Double-quoted scalar.  Non-printables go out as \\uXXXX, which YAML
+and JSON both read, so :json output stays valid JSON."
   (write-char #\" stream)
   (loop for c across s
         do (case c
@@ -145,8 +196,46 @@ line.  Any other nested container goes below as `key:' + newline."
              (#\Newline (write-string "\\n" stream))
              (#\Return (write-string "\\r" stream))
              (#\Tab (write-string "\\t" stream))
-             (t (write-char c stream))))
+             (t (if (%nonprintable-char-p c)
+                    (format stream "\\u~4,'0X" (char-code c))
+                    (write-char c stream)))))
   (write-char #\" stream))
+
+(defun %float-nan-p (x)
+  (float-features:float-nan-p x))
+
+(defun %float-infinite-p (x)
+  (float-features:float-infinity-p x))
+
+(defun %write-float (x stream &key (non-finite :yaml))
+  "Write X so the Core schema reads it back as a float: shortest digits
+for its own format (a SINGLE-FLOAT prints as 1.5, not 1.5f0;
+yaml-protocol#10), always a `.', and a signed exponent (1.0e+20, which
+YAML 1.1 readers need).  Infinities and NaN are .inf / -.inf / .nan;
+NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
+  (cond
+    ((or (%float-nan-p x) (%float-infinite-p x))
+     (when (eq non-finite :error)
+       (error 'yaml-encode-error
+              :message (format nil "cannot encode ~A as JSON"
+                               (if (%float-nan-p x) "NaN" "infinity"))))
+     (write-string (cond ((%float-nan-p x) ".nan")
+                         ((plusp x) ".inf")
+                         (t "-.inf"))
+                   stream))
+    (t
+     (let* ((text (let ((*read-default-float-format* (type-of x))
+                        (*print-readably* nil))
+                    (princ-to-string x)))
+            (e (position-if #'alpha-char-p text)))
+       (cond
+         ((null e) (write-string text stream))
+         (t
+          (write-string text stream :end e)
+          (write-char #\e stream)
+          (when (digit-char-p (char text (1+ e)))
+            (write-char #\+ stream))
+          (write-string text stream :start (1+ e))))))))
 
 (defun %indent (stream n)
   (dotimes (i n)
@@ -189,8 +278,7 @@ line.  Any other nested container goes below as `key:' + newline."
     ((integerp value)
      (princ value stream))
     ((floatp value)
-     (let ((*read-default-float-format* 'double-float))
-       (princ value stream)))
+     (%write-float value stream))
     ((hash-table-p value)
      (%write-anchor value stream indent)
      (if (zerop (hash-table-count value))
@@ -287,8 +375,7 @@ line.  Any other nested container goes below as `key:' + newline."
     ((integerp value)
      (princ value stream))
     ((floatp value)
-     (let ((*read-default-float-format* 'double-float))
-       (princ value stream)))
+     (%write-float value stream :non-finite :error))
     ((hash-table-p value)
      (write-char #\{ stream)
      (let ((keys (sort (loop for k being the hash-keys of value collect k)

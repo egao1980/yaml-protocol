@@ -1,0 +1,50 @@
+# yaml-protocol encode of yaml-protocol/tests::*pyyaml-values*.
+# Checked with PyYAML 6.0.4: yaml.safe_load(this file) equals those values.
+- "-"
+- "- a"
+- "?"
+- "? a"
+- "%x"
+- "@x"
+- "`x"
+- -x
+- ?x
+- ":"
+- "---"
+- "..."
+- "yes"
+- "No"
+- "on"
+- "OFF"
+- "="
+- "1_000"
+- "0b101"
+- "017"
+- "1:20"
+- ".5"
+- "1e3"
+- "1.0e+20"
+- "~"
+- "null"
+- "true"
+- "0x1F"
+- "0o17"
+- ".inf"
+- ".nan"
+- " a"
+- "a "
+- "a: b"
+- "a #b"
+- x
+- y
+- a b
+- é
+- 0.1
+- -1.5
+- 1.0e+20
+- 1.0e-7
+- -0.0
+- 1.23456789125e+8
+- 1.7976931348623157e+308
+- .inf
+- 1.5
