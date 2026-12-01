@@ -145,23 +145,6 @@
        0)
       (t nil))))
 
-(defun %double-infinity (sign)
-  "IEEE double infinity of SIGN (+1 / -1).  Without IEEE support,
-the largest finite double (the old behaviour)."
-  #+sbcl (if (plusp sign)
-             sb-ext:double-float-positive-infinity
-             sb-ext:double-float-negative-infinity)
-  #-sbcl (if (plusp sign)
-             most-positive-double-float
-             most-negative-double-float))
-
-(defun %double-nan ()
-  "A quiet IEEE double NaN, or NIL where there is none."
-  #+sbcl (sb-int:with-float-traps-masked (:invalid :overflow)
-           (let ((inf sb-ext:double-float-positive-infinity))
-             (- inf inf)))
-  #-sbcl nil)
-
 (defun %core-float (s)
   (declare (type string s) (optimize (speed 3) (safety 1)))
   (let ((n (length s)))
@@ -176,11 +159,12 @@ the largest finite double (the old behaviour)."
            (nan-p (x)
              (or (string= x ".nan") (string= x ".NaN") (string= x ".NAN"))))
       (cond
-        ;; FIND-SYMBOL in *PACKAGE* never found SB-EXT's infinities, so
-        ;; .inf read as MOST-POSITIVE-DOUBLE-FLOAT (yaml-protocol#10).
-        ((inf-p s) (%double-infinity 1))
-        ((ninf-p s) (%double-infinity -1))
-        ((nan-p s) (%double-nan))
+        ;; FIND-SYMBOL in *PACKAGE* never found the implementation's
+        ;; infinities, so .inf read as MOST-POSITIVE-DOUBLE-FLOAT
+        ;; (yaml-protocol#10).  float-features gives portable IEEE values.
+        ((inf-p s) float-features:double-float-positive-infinity)
+        ((ninf-p s) float-features:double-float-negative-infinity)
+        ((nan-p s) float-features:double-float-nan)
         (t
          (let ((dot-or-exp nil)
                (ok t))

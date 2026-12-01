@@ -308,8 +308,8 @@ b" "a
   (list 0d0 -0d0 1d0 -1.5d0 0.1d0 (/ 1d0 3) 1d20 1d-7 123456789.125d0
         most-positive-double-float least-positive-double-float
         least-positive-normalized-double-float most-negative-double-float
-        sb-ext:double-float-positive-infinity
-        sb-ext:double-float-negative-infinity))
+        float-features:double-float-positive-infinity
+        float-features:double-float-negative-infinity))
 
 (defparameter *tricky-singles*
   (list 0f0 1.5f0 0.1f0 -2.25f0 1f20 1f-7 (/ 1f0 3)
@@ -356,8 +356,8 @@ sequence item, encoded :block and decoded back."
           (format nil "~S => ~S: ~S ~S ~S" x (encode x) value item root))))
   (ok (string= (format nil "- 0.1~%- 1.0e+20~%- 1.0e-7~%- -0.0~%- .inf~%- -.inf~%")
                (encode (vector 0.1d0 1d20 1d-7 -0d0
-                               sb-ext:double-float-positive-infinity
-                               sb-ext:double-float-negative-infinity)))))
+                               float-features:double-float-positive-infinity
+                               float-features:double-float-negative-infinity)))))
 
 (deftest encode-singles-without-exponent-marker
   "A SINGLE-FLOAT prints its own shortest digits (1.5, not 1.5f0).  It
@@ -374,10 +374,10 @@ same single."
 
 (deftest decode-special-floats-and-merge-key
   ".inf / .nan decode to IEEE values; only a plain << merges."
-  (ok (eql sb-ext:double-float-positive-infinity (decode ".inf")))
-  (ok (eql sb-ext:double-float-negative-infinity (decode "-.Inf")))
+  (ok (eql float-features:double-float-positive-infinity (decode ".inf")))
+  (ok (eql float-features:double-float-negative-infinity (decode "-.Inf")))
   (let ((nan (decode ".nan")))
-    (ok (and (floatp nan) (/= nan nan)))
+    (ok (and (floatp nan) (float-features:float-nan-p nan)))
     (ok (string= (format nil ".nan~%") (encode nan))))
   (ok (equalp '(("<<" . 1))
               (let ((h (decode (format nil "\"<<\": 1~%"))))
@@ -391,7 +391,7 @@ same single."
   "Native :json style uses the same float digits; no NaN / infinity."
   (let ((json:*json-backend* nil))
     (ok (string= "[1.5,0.1,1.0e+20]" (encode (vector 1.5f0 0.1d0 1d20) :style :json)))
-    (ok (signals (encode (vector sb-ext:double-float-positive-infinity) :style :json)
+    (ok (signals (encode (vector float-features:double-float-positive-infinity) :style :json)
           'yaml-encode-error))))
 
 ;;; PyYAML cross-check.  tests/fixtures/pyyaml-crosscheck.yaml is this
@@ -407,7 +407,7 @@ same single."
         " a" "a " "a: b" "a #b" "x" "y" "a b" "é"
         0.1d0 -1.5d0 1d20 1d-7 -0d0 123456789.125d0
         most-positive-double-float least-positive-double-float
-        sb-ext:double-float-positive-infinity 1.5f0))
+        float-features:double-float-positive-infinity 1.5f0))
 
 (defun %pyyaml-fixture ()
   (let ((text (uiop:read-file-string

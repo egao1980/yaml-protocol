@@ -202,11 +202,10 @@ and JSON both read, so :json output stays valid JSON."
   (write-char #\" stream))
 
 (defun %float-nan-p (x)
-  (/= x x))
+  (float-features:float-nan-p x))
 
 (defun %float-infinite-p (x)
-  (and (not (%float-nan-p x))
-       (> (abs x) most-positive-double-float)))
+  (float-features:float-infinity-p x))
 
 (defun %write-float (x stream &key (non-finite :yaml))
   "Write X so the Core schema reads it back as a float: shortest digits
