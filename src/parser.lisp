@@ -1943,8 +1943,9 @@
 
 (defun parse-yaml-live (text &key all)
   (let ((ys (acquire-ys (or text "")))
-        (live (make-live-composer
-                (min 4096 (max 16 (ash (length text) -3))))))
+        ;; Fixed small start size per collection; a length-based hint
+        ;; preallocated every map / seq and exhausted the heap (#15).
+        (live (make-live-composer)))
     (unwind-protect
          (progn
            (setf (ys-live ys) live)
