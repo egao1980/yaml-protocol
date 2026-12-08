@@ -6,6 +6,47 @@
 
 (defvar *emit-ctx* nil)
 
+(defvar *emit-tags* nil
+  "Tag registry for this encode (registered types are written with a tag).")
+
+(defvar *emit-views* nil
+  "EQ cache: object → (tag . content), so an encoder runs once per object.")
+
+(defun %tag-view (value)
+  "→ (values TAG CONTENT) for a YAML-TAGGED or an object of a type
+registered in *EMIT-TAGS*; NIL for anything else."
+  (cond
+    ((yaml-tagged-p value)
+     (values (yaml-tagged-tag value) (yaml-tagged-value value)))
+    ((or (null *emit-tags*)
+         (null (yaml-tag-registry-by-type *emit-tags*))
+         (typep value '(or string number symbol hash-table vector cons)))
+     nil)
+    (t
+     (let ((hit (and *emit-views* (gethash value *emit-views*))))
+       (if hit
+           (values (car hit) (cdr hit))
+           (let ((entry (%encoder-for value *emit-tags*)))
+             (when entry
+               (multiple-value-bind (content tag)
+                   (funcall (yaml-tag-entry-encode entry) value)
+                 (let ((tag (if tag (normalize-tag tag) (yaml-tag-entry-tag entry))))
+                   (when *emit-views*
+                     (setf (gethash value *emit-views*) (cons tag content)))
+                   (values tag content))))))))))
+
+(defun %tag-view-p (value)
+  (and (%tag-view value) t))
+
+(defun %tagged-plain-p (s)
+  "S can follow a tag as a plain scalar: the tag fixes its type, so only
+the syntax matters (no Core / YAML 1.1 resolution check)."
+  (and (plusp (length s))
+       (not (find-if #'%plain-forbidden-char-p s))
+       (not (%plain-blank-p (char s 0)))
+       (not (%plain-blank-p (char s (1- (length s)))))
+       (not (%plain-bad-start-p s))))
+
 (defstruct emit-ctx
   (ids (make-hash-table :test #'eq))
   (emitted (make-hash-table :test #'eq)))
@@ -13,7 +54,8 @@
 (defun %container-p (value)
   (or (hash-table-p value)
       (and (vectorp value) (not (stringp value)))
-      (consp value)))
+      (consp value)
+      (%tag-view-p value)))
 
 (defun %nonempty-container-p (value)
   (cond
@@ -41,6 +83,8 @@
   (let ((n (incf (gethash value counts 0))))
     (when (= n 1)
       (cond
+        ((%tag-view-p value)
+         (%walk-count (nth-value 1 (%tag-view value)) counts))
         ((hash-table-p value)
          (maphash (lambda (k v)
                     (%walk-count k counts)
@@ -89,6 +133,47 @@
   (or (not (%nonempty-container-p value))
       (and (%anchor-id value) (%already-emitted-p value))))
 
+(defun %write-tagged (value tag content stream indent)
+  "`[&idN ]!tag' then the content: a scalar on the same line, a non-empty
+collection on the next lines at INDENT."
+  (let ((id (%anchor-id value)))
+    (when id
+      (format stream "&~A " id)
+      (%mark-emitted value)))
+  (write-string (tag-shorthand tag) stream)
+  (cond
+    ((%nonempty-container-p content)
+     (write-char #\Newline stream)
+     (%indent stream indent)
+     (emit-block content stream indent :first t))
+    ((stringp content)
+     (write-char #\Space stream)
+     (if (%tagged-plain-p content)
+         (write-string content stream)
+         (%emit-quoted content stream)))
+    (t
+     (write-char #\Space stream)
+     (emit-block content stream indent :first t))))
+
+(defun %write-key (k stream)
+  "A mapping key: a string, a tagged scalar (`!tag text'), or its printed form."
+  (multiple-value-bind (tag content) (%tag-view k)
+    (cond
+      ((and tag (stringp content))
+       (write-string (tag-shorthand tag) stream)
+       (write-char #\Space stream)
+       (if (%tagged-plain-p content)
+           (write-string content stream)
+           (%emit-quoted content stream)))
+      (tag
+       (error 'yaml-encode-error
+              :message (format nil "tagged key ~A: only scalar content is supported" tag)))
+      (t
+       (let ((ks (if (stringp k) k (princ-to-string k))))
+         (if (%safe-plain-p ks)
+             (write-string ks stream)
+             (%emit-quoted ks stream)))))))
+
 (defun %value-on-key-line-p (value)
   "T when a mapping VALUE starts on its key's line (`key: VALUE').
 Scalars, empty containers and aliases fit on the line.  A first-seen
@@ -106,6 +191,8 @@ line.  Any other nested container goes below as `key:' + newline."
   (setf (gethash value visiting) t)
   (prog1
       (cond
+        ((%tag-view-p value)
+         (graph-cyclic-p (nth-value 1 (%tag-view value)) visiting))
         ((hash-table-p value)
          (loop for v being the hash-values of value
                thereis (graph-cyclic-p v visiting)))
@@ -268,6 +355,10 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
   (when (and (%container-p value) (%anchor-id value) (%already-emitted-p value))
     (%write-alias value stream)
     (return-from emit-block))
+  (multiple-value-bind (tag content) (%tag-view value)
+    (when tag
+      (%write-tagged value tag content stream indent)
+      (return-from emit-block)))
   (cond
     ((eq value :null)
      (write-string "null" stream))
@@ -295,10 +386,7 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
                  do (unless (and first (zerop i))
                       (write-char #\Newline stream)
                       (%indent stream indent))
-                    (let ((ks (if (stringp k) k (princ-to-string k))))
-                      (if (%safe-plain-p ks)
-                          (write-string ks stream)
-                          (%emit-quoted ks stream)))
+                    (%write-key k stream)
                     (let ((v (gethash k value)))
                       ;; yaml-protocol#7: the separating space belongs to a
                       ;; value on the key's line, never before a line break.
@@ -364,12 +452,17 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
             (cdr pair)))))
 
 (defun %json-key (k)
-  (if (stringp k)
-      k
-      (string-downcase (string k))))
+  (multiple-value-bind (tag content) (%tag-view k)
+    (cond ((and tag (stringp content)) content)
+          ((stringp k) k)
+          (t (string-downcase (string k))))))
 
 (defun emit-json (value stream &optional (visiting (make-hash-table :test #'eq)))
-  "JSON-schema YAML (flow). No anchors. Cycle → yaml-encode-error."
+  "JSON-schema YAML (flow). No anchors, no tags (a tagged node writes its
+content). Cycle → yaml-encode-error."
+  (multiple-value-bind (tag content) (%tag-view value)
+    (when tag
+      (return-from emit-json (emit-json content stream visiting))))
   (when (%container-p value)
     (when (gethash value visiting)
       (error 'yaml-encode-error

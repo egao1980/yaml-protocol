@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.3.3** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.4.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -47,6 +47,7 @@ Compose **always** builds this Lisp graph (same as json-protocol):
 | string | string |
 | alias | the **same** object (`eq`) — not a copy |
 | `<<` | compose-time merge; existing keys win |
+| other tag (`!Ref x`, `!!binary …`) | `yaml-tagged` (tag + content), or what its registered handler builds — see [Tags](#tags) |
 
 Anchors are registered **before** a collection is filled, so `&a [1, *a]` and `&m {self: *m}` are cyclic graphs. Hash-tables and vectors (and cons) are references; `eq` is identity.
 
@@ -67,6 +68,32 @@ Strings are plain only when both this decoder (YAML 1.2 Core) and a YAML 1.1 rea
 Same on `decode`, `decode-all` (per document), `decode-octets`, and serdes-protocol `:yaml`.
 
 There is no recursive class map. Want a tree of CLOS objects → pass a function.
+
+## Tags
+
+0.4.0 (#17). Tags are kept so files round-trip (CloudFormation `!Ref`, Home Assistant `!secret`, Ansible `!vault`, …).
+
+- Names are **resolved**: `!!x` is `tag:yaml.org,2002:x`, `%TAG` handles and `!<uri>` expand, a local `!x` stays `!x`. `normalize-tag` does the same for names you register, so `"!!binary"` = `"tag:yaml.org,2002:binary"`.
+- Core JSON tags (`!`, `!!str` `!!int` `!!float` `!!bool` `!!null` `!!seq` `!!map` `!!merge`) give plain values as before.
+- Any other tag → `yaml-tagged` (`yaml-tagged-tag`, `yaml-tagged-value`: a scalar's source text, or the vector / hash-table). Anchors bind the wrapper, so aliases stay `eq`.
+- `decode` / `decode-all` → `(values typed raw)`. `raw` is the tag-free JSON graph (what 0.3 returned); it is `eq` to `typed` when the document has no kept tag.
+- `encode` writes `yaml-tagged` and registered types back with their tag (`!!x`, `!x` or `!<uri>`). `:style :json` writes the content only.
+
+```lisp
+(multiple-value-bind (typed raw) (yaml-protocol:decode "Bucket: !Ref MyBucket")
+  (yaml-protocol:encode typed)   ; => "Bucket: !Ref MyBucket
+"
+  (gethash "Bucket" raw))        ; => "MyBucket"
+
+(defstruct ref name)
+(yaml-protocol:register-yaml-tag "!Ref"
+  :decode (lambda (content tag) (declare (ignore tag)) (make-ref :name content))
+  :encode #'ref-name             ; object → content (2nd value: another tag)
+  :type 'ref)
+(yaml-protocol:decode "!Ref b")  ; => #S(REF :NAME "b")
+```
+
+Handlers live in a `yaml-tag-registry`: `*yaml-tags*` by default, or `:tags` per call (`make-yaml-tag-registry`). A decode handler gets its content with nested handlers already applied. A handler that signals is a `yaml-tag-error` with `use-value` and `continue` (keep the `yaml-tagged`). `unregister-yaml-tag`, `find-yaml-tag`.
 
 ## Conformance
 

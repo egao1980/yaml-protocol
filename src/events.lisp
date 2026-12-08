@@ -373,7 +373,8 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
   (index 0 :type fixnum)
   (n 0 :type fixnum)
   (packed-p nil)
-  (anchors nil))
+  (anchors nil)
+  (tagged-p nil))
 
 (declaim (inline %c-kind %c-anchor %c-tag %c-style %c-value))
 
@@ -448,23 +449,32 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
                   :message (format nil "unknown alias *~A" name)))
          val))
       (:scalar
-       (%c-bind c i (%resolve-scalar-raw (%c-value c i)
-                                         (%c-tag c i)
-                                         (%c-style c i))))
+       (let ((tag (%c-tag c i)))
+         (%c-bind c i (if (%kept-tag-p tag)
+                          (progn (setf (composer-tagged-p c) t)
+                                 (make-yaml-tagged tag (or (%c-value c i) "")
+                                                   (%c-style c i)))
+                          (%resolve-scalar-raw (%c-value c i) tag (%c-style c i))))))
       (:sequence-start
        (let ((items (make-array 0 :adjustable t :fill-pointer 0)))
-         (%c-bind c i items)
-         (loop until (eq (%c-peek c) :sequence-end)
-               do (vector-push-extend (%compose-node c) items))
-         (%c-expect c :sequence-end)
-         items))
+         (prog1 (%c-bind c i (%c-tag-node c i items))
+           (loop until (eq (%c-peek c) :sequence-end)
+                 do (vector-push-extend (%compose-node c) items))
+           (%c-expect c :sequence-end))))
       (:mapping-start
        (let ((ht (make-hash-table :test #'equal)))
-         (%c-bind c i ht)
-         (loop until (eq (%c-peek c) :mapping-end)
-               do (assign-map-entry ht (%compose-key c) (%compose-node c)))
-         (%c-expect c :mapping-end)
-         ht)))))
+         (prog1 (%c-bind c i (%c-tag-node c i ht))
+           (loop until (eq (%c-peek c) :mapping-end)
+                 do (assign-map-entry ht (%compose-key c) (%compose-node c)))
+           (%c-expect c :mapping-end)))))))
+
+(defun %c-tag-node (c i container)
+  "CONTAINER, or a YAML-TAGGED around it when event I has a kept tag."
+  (let ((tag (%c-tag c i)))
+    (if (%kept-tag-p tag)
+        (progn (setf (composer-tagged-p c) t)
+               (make-yaml-tagged tag container))
+        container)))
 
 (defun %compose-key (c)
   "A mapping key: +MERGE-KEY+ for a plain `<<', else the composed node."
@@ -474,10 +484,11 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
         (progn (%c-next c) +merge-key+)
         (%compose-node c))))
 
-(defun compose-events (events &key all)
+(defun compose-events (events &key all (tags *yaml-tags*))
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
    Aliases are EQ to the anchored object. Collections are registered
-   before they are filled so cycles work. ALL true → vector of documents."
+   before they are filled so cycles work. ALL true → vector of documents.
+   → (values TYPED RAW), as DECODE (TAGS: the tag registry)."
   (multiple-value-bind (stream n packed-p)
       (cond
         ((yaml-events-p events)
@@ -508,12 +519,19 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
                     :message (format nil "unexpected event ~A" k))))))
       (when (eq (%c-peek c) :stream-end)
         (%c-next c))
-      (setf docs (nreverse docs))
-      (if all
-          (coerce docs 'vector)
-          (if docs
-              (first docs)
-              :null)))))
+      (finish-documents (nreverse docs) (composer-tagged-p c) tags all))))
+
+(defun finish-documents (docs tagged-p registry all)
+  "DOCS (a list) → (values TYPED RAW): a vector of each when ALL, else
+the first document (:null when there is none)."
+  (let ((pairs (mapcar (lambda (doc)
+                         (multiple-value-list (finish-tags doc tagged-p registry)))
+                       docs)))
+    (if all
+        (values (map 'vector #'first pairs) (map 'vector #'second pairs))
+        (if pairs
+            (values-list (first pairs))
+            (values :null :null)))))
 
 ;;; Live compose (decode only). Events never materialize. Lookaheads must
 ;;; nil ys-live and scratch on the event vector (with-ys-checkpoint).
@@ -529,7 +547,8 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
   (anchors nil)
   (docs nil)
   (root :empty)
-  (hint 16 :type fixnum))
+  (hint 16 :type fixnum)
+  (tagged-p nil))
 
 (defun make-live-composer (&optional (hint 16))
   (%make-live-composer :anchors (make-hash-table :test #'equal :size 8)
@@ -583,8 +602,19 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
              (lframe-want-key frame)
              (%merge-key-scalar-p value tag style))
         (live-place live +merge-key+)
-        (live-place live (live-bind live (%resolve-scalar-raw value tag style)
+        (live-place live (live-bind live
+                                    (if (%kept-tag-p tag)
+                                        (progn (setf (live-composer-tagged-p live) t)
+                                               (make-yaml-tagged tag (or value "") style))
+                                        (%resolve-scalar-raw value tag style))
                                     anchor)))))
+
+(defun live-tag-node (live tag container)
+  "CONTAINER, or a YAML-TAGGED around it for a kept TAG."
+  (if (%kept-tag-p tag)
+      (progn (setf (live-composer-tagged-p live) t)
+             (make-yaml-tagged tag container))
+      container))
 
 (defun live-alias (live name)
   (let ((val (gethash name (live-composer-anchors live) :missing)))
@@ -593,11 +623,12 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
              :message (format nil "unknown alias *~A" name)))
     (live-place live val)))
 
-(defun live-seq-start (live anchor)
-  (let ((items (make-array (live-composer-hint live)
-                           :adjustable t :fill-pointer 0)))
-    (live-bind live items anchor)
-    (live-place live items)
+(defun live-seq-start (live anchor tag)
+  (let* ((items (make-array (live-composer-hint live)
+                            :adjustable t :fill-pointer 0))
+         (node (live-tag-node live tag items)))
+    (live-bind live node anchor)
+    (live-place live node)
     (push (%lframe :seq items) (live-composer-stack live))))
 
 (defun live-seq-end (live)
@@ -606,10 +637,11 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
       (error 'yaml-parse-error :message "unexpected -SEQ"))
     (pop (live-composer-stack live))))
 
-(defun live-map-start (live anchor)
-  (let ((ht (make-hash-table :test #'equal :size (live-composer-hint live))))
-    (live-bind live ht anchor)
-    (live-place live ht)
+(defun live-map-start (live anchor tag)
+  (let* ((ht (make-hash-table :test #'equal :size (live-composer-hint live)))
+         (node (live-tag-node live tag ht)))
+    (live-bind live node anchor)
+    (live-place live node)
     (push (%lframe :map ht) (live-composer-stack live))))
 
 (defun live-map-end (live)
@@ -627,17 +659,19 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
     (:document-end (live-doc-end live))
     (:scalar (live-scalar live value anchor tag style))
     (:alias (live-alias live value))
-    (:sequence-start (live-seq-start live anchor))
+    (:sequence-start (live-seq-start live anchor tag))
     (:sequence-end (live-seq-end live))
-    (:mapping-start (live-map-start live anchor))
+    (:mapping-start (live-map-start live anchor tag))
     (:mapping-end (live-map-end live))
     (t (error 'yaml-parse-error
               :message (format nil "unexpected event ~A" kind)))))
 
 (defun live-result (live &key all)
+  "→ (values DOCS TAGGED-P): the document vector (ALL) or the first document."
   (let ((docs (nreverse (live-composer-docs live))))
-    (if all
-        (coerce docs 'vector)
-        (if docs
-            (first docs)
-            :null))))
+    (values (if all
+                (coerce docs 'vector)
+                (if docs
+                    (first docs)
+                    :null))
+            (live-composer-tagged-p live))))

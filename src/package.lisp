@@ -6,6 +6,24 @@
            #:yaml-encode-error
            #:yaml-unsupported-feature
            #:yaml-error-message
+           #:yaml-tag-error
+           #:yaml-tag-error-tag
+           #:yaml-tag-error-cause
+
+           #:yaml-tagged
+           #:make-yaml-tagged
+           #:yaml-tagged-p
+           #:yaml-tagged-tag
+           #:yaml-tagged-value
+           #:yaml-tagged-style
+           #:normalize-tag
+           #:tag-shorthand
+           #:yaml-tag-registry
+           #:make-yaml-tag-registry
+           #:*yaml-tags*
+           #:register-yaml-tag
+           #:unregister-yaml-tag
+           #:find-yaml-tag
 
            #:*yaml-backend*
            #:*default-yaml-style*

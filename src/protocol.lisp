@@ -13,14 +13,16 @@
 (defparameter *default-yaml-style* :block
   "Default encode style. :block is YAML. :json is optional JSON-schema YAML.")
 
-(defgeneric backend-encode (backend value &key stream style)
+(defgeneric backend-encode (backend value &key stream style tags)
   (:documentation "Encode VALUE as YAML. STYLE defaults to :block.
-   :json is optional (JSON-schema YAML), never the default."))
+   :json is optional (JSON-schema YAML), never the default.
+   TAGS is the tag registry for registered types (src/tags.lisp)."))
 
-(defgeneric backend-decode (backend source &key all object-class)
+(defgeneric backend-decode (backend source &key all object-class tags)
   (:documentation "Decode SOURCE (string, octets, or character stream).
    ALL true → vector of documents.
-   OBJECT-CLASS is post-compose (see INITIALIZE-OBJECT)."))
+   OBJECT-CLASS is post-compose (see INITIALIZE-OBJECT).
+   → (values TYPED RAW); TAGS is the tag registry (src/tags.lisp)."))
 
 (defun null-p (object)
   (json-protocol:null-p object))
@@ -83,20 +85,25 @@
              :message (format nil "YAML parse failed: ~A" e)))))
 
 (defmethod backend-decode ((backend native-yaml-backend) source
-                           &key all object-class)
+                           &key all object-class (tags *yaml-tags*))
   (declare (ignore backend))
-  (let ((value
-          (handler-case
-              (parse-yaml (%source-string source) :all all)
-            (yaml-error (e) (error e))
-            (error (e)
-              (error 'yaml-parse-error
-                     :message (format nil "YAML parse failed: ~A" e))))))
-    (cond
-      ((null object-class) value)
-      (all
-       (map 'vector (lambda (doc) (initialize-object object-class doc)) value))
-      (t (initialize-object object-class value)))))
+  (multiple-value-bind (value tagged-p)
+      (handler-case
+          (parse-yaml (%source-string source) :all all)
+        (yaml-error (e) (error e))
+        (error (e)
+          (error 'yaml-parse-error
+                 :message (format nil "YAML parse failed: ~A" e))))
+    ;; Outside the handler-case: tag handlers' restarts stay reachable.
+    (multiple-value-bind (typed raw)
+        (finish-documents (if all (coerce value 'list) (list value))
+                          tagged-p tags all)
+      (values (cond
+                ((null object-class) typed)
+                (all
+                 (map 'vector (lambda (doc) (initialize-object object-class doc)) typed))
+                (t (initialize-object object-class typed)))
+              raw))))
 
 (defun %emit (value stream emitter)
   (handler-case
@@ -109,9 +116,12 @@
       (error 'yaml-encode-error
              :message (format nil "YAML encode failed: ~A" e)))))
 
-(defmethod backend-encode ((backend native-yaml-backend) value &key stream style)
+(defmethod backend-encode ((backend native-yaml-backend) value
+                           &key stream style (tags *yaml-tags*))
   (declare (ignore backend))
-  (let ((style (or style *default-yaml-style*)))
+  (let ((style (or style *default-yaml-style*))
+        (*emit-tags* tags)
+        (*emit-views* (make-hash-table :test #'eq)))
     (ecase style
       (:json
        (when (graph-cyclic-p value)
@@ -132,31 +142,36 @@
 (defun use-yaml-backend ()
   (setf *yaml-backend* (make-yaml-backend)))
 
-(defun encode (value &key stream (style *default-yaml-style*))
-  "Encode VALUE as YAML. Default STYLE is :block. :json is optional."
+(defun encode (value &key stream (style *default-yaml-style*) (tags *yaml-tags*))
+  "Encode VALUE as YAML. Default STYLE is :block. :json is optional.
+   YAML-TAGGED values and objects of a type registered in TAGS are written
+   with their tag (:json writes the content only)."
   (unless *yaml-backend*
     (error 'yaml-encode-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-encode *yaml-backend* value :stream stream :style style))
+  (backend-encode *yaml-backend* value :stream stream :style style :tags tags))
 
-(defun decode (source &key object-class)
+(defun decode (source &key object-class (tags *yaml-tags*))
   "Decode the first YAML 1.2 document. Valid JSON is valid YAML.
    Empty / comment-only stream → :null.
-   OBJECT-CLASS is optional post-compose initialization (see INITIALIZE-OBJECT)."
+   OBJECT-CLASS is optional post-compose initialization (see INITIALIZE-OBJECT).
+   → (values TYPED RAW). TYPED keeps non-core tags (YAML-TAGGED, or the
+   object a decode handler in TAGS builds); RAW is the tag-free JSON graph,
+   EQ to TYPED when the document has no such tag."
   (unless *yaml-backend*
     (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-decode *yaml-backend* source :object-class object-class))
+  (backend-decode *yaml-backend* source :object-class object-class :tags tags))
 
-(defun decode-all (source &key object-class)
-  "Decode every YAML document in SOURCE → vector."
+(defun decode-all (source &key object-class (tags *yaml-tags*))
+  "Decode every YAML document in SOURCE → (values TYPED-VECTOR RAW-VECTOR)."
   (unless *yaml-backend*
     (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-decode *yaml-backend* source :all t :object-class object-class))
+  (backend-decode *yaml-backend* source :all t :object-class object-class :tags tags))
 
-(defun encode-to-octets (value &key (style *default-yaml-style*))
-  (encoding-protocol:encode (encode value :style style)))
+(defun encode-to-octets (value &key (style *default-yaml-style*) (tags *yaml-tags*))
+  (encoding-protocol:encode (encode value :style style :tags tags)))
 
-(defun decode-octets (octets &key object-class)
-  (decode octets :object-class object-class))
+(defun decode-octets (octets &key object-class (tags *yaml-tags*))
+  (decode octets :object-class object-class :tags tags))
 
 (eval-when (:load-toplevel :execute)
   (use-yaml-backend))

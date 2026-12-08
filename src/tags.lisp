@@ -1,0 +1,267 @@
+(in-package #:yaml-protocol)
+
+;;; Tags (yaml-protocol#17).
+;;;
+;;; Names: tags are matched resolved, as the parser gives them.  `!!x' is
+;;; tag:yaml.org,2002:x, `%TAG' handles and `!<uri>' expand, and a local
+;;; `!x' stays "!x".  NORMALIZE-TAG does the same for the names callers
+;;; register, so "!!binary" and "tag:yaml.org,2002:binary" are one tag.
+;;;
+;;; Compose: the core JSON tags (`!', str, int, float, bool, null, seq,
+;;; map, merge) give plain values as before.  Any other tag is kept: the
+;;; node composes to a YAML-TAGGED holding the tag, the content (a scalar
+;;; stays its source text) and the scalar style.  Anchors bind the wrapper,
+;;; so aliases stay EQ.
+;;;
+;;; Decode returns (values TYPED RAW).  TYPED is the graph with wrappers,
+;;; each one replaced by its registered decode handler's object.  RAW is
+;;; the JSON graph with no tags, as decode gave before #17: a tagged
+;;; scalar resolves as an untagged one of its style.  With no kept tag in
+;;; a document RAW is EQ to TYPED and nothing is copied.
+;;;
+;;; Handlers: REGISTER-YAML-TAG in a YAML-TAG-REGISTRY (*YAML-TAGS* by
+;;; default, or :TAGS per call).  :DECODE (content tag) → object; it sees
+;;; its content with nested handlers already applied.  :ENCODE object →
+;;; content for objects of :TYPE; a second value overrides the tag.  A
+;;; decode handler that signals is a YAML-TAG-ERROR with USE-VALUE (an
+;;; object to use) and CONTINUE (keep the YAML-TAGGED).  A cycle that runs
+;;; back into a node whose handler has not returned yet sees the wrapper.
+;;;
+;;; Encode: YAML-TAGGED and registered objects are written with their tag
+;;; (`!!x', `!x' or `!<uri>').  :json style has no tags: it writes the
+;;; content.
+
+(defparameter +yaml-org-tag-prefix+ "tag:yaml.org,2002:")
+
+(defparameter +core-tags+
+  (cons "!"
+        (mapcar (lambda (name) (concatenate 'string +yaml-org-tag-prefix+ name))
+                '("str" "int" "float" "bool" "null" "seq" "map" "merge"))))
+
+(defun %kept-tag-p (tag)
+  "T when TAG is not core: the node composes to a YAML-TAGGED."
+  (and tag (not (member tag +core-tags+ :test #'string=))))
+
+(defstruct (yaml-tagged (:constructor make-yaml-tagged (tag value &optional style))
+                        (:copier nil))
+  "A node with a tag that has no decode handler: TAG (resolved), VALUE
+(a string for a scalar, else the composed vector / hash-table) and the
+scalar STYLE (:plain, :single-quoted, … or NIL)."
+  (tag "" :type string)
+  (value nil)
+  (style nil))
+
+(defmethod print-object ((object yaml-tagged) stream)
+  (print-unreadable-object (object stream :type t)
+    (format stream "~A ~S" (yaml-tagged-tag object) (yaml-tagged-value object))))
+
+(defun normalize-tag (tag)
+  "TAG as the parser resolves it: `!<uri>' → uri, `!!x' →
+tag:yaml.org,2002:x with %XX decoded; `!x' and full tags as given."
+  (check-type tag string)
+  (let ((n (length tag)))
+    (cond
+      ((and (>= n 3) (string= "!<" tag :end2 2) (char= (char tag (1- n)) #\>))
+       (subseq tag 2 (1- n)))
+      ((and (> n 2) (string= "!!" tag :end2 2))
+       (concatenate 'string +yaml-org-tag-prefix+
+                    (encoding-protocol:percent-decode (subseq tag 2))))
+      ((and (> n 1) (char= (char tag 0) #\!))
+       (concatenate 'string "!" (encoding-protocol:percent-decode (subseq tag 1))))
+      (t tag))))
+
+;;; Registry
+
+(defstruct (yaml-tag-entry (:constructor %make-yaml-tag-entry (tag decode encode type))
+                           (:copier nil))
+  (tag "" :type string)
+  (decode nil)
+  (encode nil)
+  (type nil))
+
+(defstruct (yaml-tag-registry (:constructor make-yaml-tag-registry ())
+                              (:copier nil))
+  "Tag handlers by resolved tag, and the encodable types in registration order."
+  (by-tag (make-hash-table :test #'equal) :type hash-table)
+  (by-type '() :type list))
+
+(defvar *yaml-tags* (make-yaml-tag-registry)
+  "Default tag registry for DECODE / ENCODE. Register at load time; pass
+:TAGS for a per-call registry.")
+
+(defun register-yaml-tag (tag &key decode encode type (registry *yaml-tags*))
+  "Handle TAG (any spelling NORMALIZE-TAG takes). DECODE: (content tag) →
+object. ENCODE: object of TYPE → content (second value: tag). Replaces an
+earlier registration of TAG. Returns the resolved tag."
+  (check-type registry yaml-tag-registry)
+  (when (and encode (null type))
+    (error 'yaml-error :message (format nil "tag ~A: :encode needs :type" tag)))
+  (let ((name (normalize-tag tag)))
+    (unregister-yaml-tag name :registry registry)
+    (let ((entry (%make-yaml-tag-entry name
+                                       (and decode (coerce decode 'function))
+                                       (and encode (coerce encode 'function))
+                                       type)))
+      (setf (gethash name (yaml-tag-registry-by-tag registry)) entry)
+      (when encode
+        (setf (yaml-tag-registry-by-type registry)
+              (append (yaml-tag-registry-by-type registry) (list entry)))))
+    name))
+
+(defun unregister-yaml-tag (tag &key (registry *yaml-tags*))
+  "Forget TAG's handlers. T when it had any."
+  (check-type registry yaml-tag-registry)
+  (let ((name (normalize-tag tag)))
+    (setf (yaml-tag-registry-by-type registry)
+          (remove name (yaml-tag-registry-by-type registry)
+                  :key #'yaml-tag-entry-tag :test #'string=))
+    (remhash name (yaml-tag-registry-by-tag registry))))
+
+(defun find-yaml-tag (tag &key (registry *yaml-tags*))
+  "→ (values decode encode type) for TAG, or NIL."
+  (let ((entry (gethash (normalize-tag tag) (yaml-tag-registry-by-tag registry))))
+    (and entry
+         (values (yaml-tag-entry-decode entry)
+                 (yaml-tag-entry-encode entry)
+                 (yaml-tag-entry-type entry)))))
+
+(defun %encoder-for (object registry)
+  "The first entry whose :TYPE OBJECT is, or NIL."
+  (and registry
+       (find-if (lambda (entry) (typep object (yaml-tag-entry-type entry)))
+                (yaml-tag-registry-by-type registry))))
+
+;;; After compose: RAW copy, then handlers on TYPED.
+
+(defun %raw-value (x memo)
+  "X without tags (memoized by EQ, so shared nodes stay shared)."
+  (cond
+    ((yaml-tagged-p x)
+     (multiple-value-bind (r found) (gethash x memo)
+       (if found
+           r
+           (let ((v (yaml-tagged-value x)))
+             (setf (gethash x memo)
+                   (if (stringp v)
+                       (%resolve-scalar-raw v nil (yaml-tagged-style x))
+                       (%raw-value v memo)))))))
+    ((hash-table-p x)
+     (multiple-value-bind (r found) (gethash x memo)
+       (if found
+           r
+           (let ((copy (make-hash-table :test #'equal
+                                        :size (max 8 (hash-table-count x)))))
+             (setf (gethash x memo) copy)
+             (maphash (lambda (k v)
+                        (setf (gethash (stringify-key (%raw-value k memo)) copy)
+                              (%raw-value v memo)))
+                      x)
+             copy))))
+    ((and (vectorp x) (not (stringp x)))
+     (multiple-value-bind (r found) (gethash x memo)
+       (if found
+           r
+           (let ((copy (make-array (length x) :adjustable t :fill-pointer 0)))
+             (setf (gethash x memo) copy)
+             (loop for item across x
+                   do (vector-push-extend (%raw-value item memo) copy))
+             copy))))
+    (t x)))
+
+(define-condition yaml-tag-error (yaml-parse-error)
+  ((tag :initarg :tag :reader yaml-tag-error-tag)
+   (cause :initarg :cause :initform nil :reader yaml-tag-error-cause))
+  (:report (lambda (c s)
+             (format s "YAML tag ~A: decode handler failed~@[: ~A~]"
+                     (yaml-tag-error-tag c) (yaml-tag-error-cause c)))))
+
+(defun %call-decoder (decoder wrapper content)
+  "DECODER on CONTENT. A failure is a YAML-TAG-ERROR with USE-VALUE and
+CONTINUE (keep WRAPPER)."
+  (let ((tag (yaml-tagged-tag wrapper)))
+    (handler-case (funcall decoder content tag)
+      (error (e)
+        (restart-case
+            (error 'yaml-tag-error
+                   :tag tag :cause e
+                   :message (format nil "tag ~A: ~A" tag e))
+          (use-value (object)
+            :report "Use another object for this node."
+            object)
+          (continue ()
+            :report "Keep the node as a YAML-TAGGED."
+            wrapper))))))
+
+(defun %typed-value (x registry memo)
+  "X with registered decode handlers applied (containers updated in place)."
+  (cond
+    ((yaml-tagged-p x)
+     (multiple-value-bind (r found) (gethash x memo)
+       (if found
+           r
+           (let ((decoder (let ((entry (gethash (yaml-tagged-tag x)
+                                                (yaml-tag-registry-by-tag registry))))
+                            (and entry (yaml-tag-entry-decode entry)))))
+             ;; In progress: a cycle back here sees the wrapper.
+             (setf (gethash x memo) x)
+             (setf (yaml-tagged-value x) (%typed-value (yaml-tagged-value x) registry memo))
+             (setf (gethash x memo)
+                   (if decoder
+                       (%call-decoder decoder x (yaml-tagged-value x))
+                       x))))))
+    ((hash-table-p x)
+     (unless (gethash x memo)
+       (setf (gethash x memo) x)
+       (let ((changes '()))
+         (maphash (lambda (k v)
+                    (let ((k2 (%typed-value k registry memo))
+                          (v2 (%typed-value v registry memo)))
+                      (unless (and (eq k k2) (eq v v2))
+                        (push (list k k2 v2) changes))))
+                  x)
+         (loop for (k k2 v2) in changes
+               do (unless (eq k k2) (remhash k x))
+                  (setf (gethash k2 x) v2))))
+     x)
+    ((and (vectorp x) (not (stringp x)))
+     (unless (gethash x memo)
+       (setf (gethash x memo) x)
+       (loop for i from 0 below (length x)
+             do (setf (aref x i) (%typed-value (aref x i) registry memo))))
+     x)
+    (t x)))
+
+(defun finish-tags (doc tagged-p registry)
+  "→ (values TYPED RAW) for one composed document."
+  (if (not tagged-p)
+      (values doc doc)
+      (let ((raw (%raw-value doc (make-hash-table :test #'eq))))
+        (values (if (and registry
+                         (plusp (hash-table-count (yaml-tag-registry-by-tag registry))))
+                    (%typed-value doc registry (make-hash-table :test #'eq))
+                    doc)
+                raw))))
+
+;;; Encode side
+
+(defparameter +tag-suffix-safe+ "#;/?:@&=+$_.~*'()"
+  "[40] ns-tag-char beyond the unreserved set (no `!', no flow indicators).")
+
+(defparameter +tag-uri-safe+ "#;/?:@&=+$,_.!~*'()[]"
+  "[39] ns-uri-char beyond the unreserved set (verbatim tags).")
+
+(defun tag-shorthand (tag)
+  "TAG as written: `!!x' for tag:yaml.org,2002:x, `!x' for a local tag,
+else `!<uri>'. Characters a tag cannot hold are %XX (UTF-8)."
+  (let ((pl (length +yaml-org-tag-prefix+)))
+    (cond
+      ((and (> (length tag) pl) (string= +yaml-org-tag-prefix+ tag :end2 pl))
+       (concatenate 'string "!!"
+                    (encoding-protocol:percent-encode (subseq tag pl) :safe +tag-suffix-safe+)))
+      ((and (> (length tag) 1) (char= (char tag 0) #\!))
+       (concatenate 'string "!"
+                    (encoding-protocol:percent-encode (subseq tag 1) :safe +tag-suffix-safe+)))
+      (t
+       (concatenate 'string "!<"
+                    (encoding-protocol:percent-encode tag :safe +tag-uri-safe+)
+                    ">")))))

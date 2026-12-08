@@ -1,5 +1,5 @@
 (defsystem "yaml-protocol"
-  :version "0.3.3"
+  :version "0.4.0"
   :description "CLOS YAML 1.2 event parser/composer; extends json-protocol (JSON ⊂ YAML); implements serdes-protocol :yaml"
   :author "egao1980"
   :license "MIT"
@@ -12,6 +12,7 @@
   :pathname "src"
   :components ((:file "package")
                (:file "conditions")
+               (:file "tags")
                (:file "events")
                (:file "parser")
                (:file "emitter")
@@ -26,6 +27,7 @@
   :components ((:file "package")
                (:file "yaml-test")
                (:file "json-interop-test")
+               (:file "tags-test")
                (:file "suite-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
