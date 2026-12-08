@@ -20,7 +20,7 @@ registered in *EMIT-TAGS*; NIL for anything else."
      (values (yaml-tagged-tag value) (yaml-tagged-value value)))
     ((or (null *emit-tags*)
          (null (yaml-tag-registry-by-type *emit-tags*))
-         (typep value '(or string number symbol hash-table fset:map vector cons)))
+         (typep value '(or string number symbol hash-table vector cons)))
      nil)
     (t
      (let ((hit (and *emit-views* (gethash value *emit-views*))))
@@ -64,19 +64,6 @@ the syntax matters (no Core / YAML 1.1 resolution check)."
     ((consp value) t)
     (t nil)))
 
-(defun %cycle-safe-alist-p (list)
-  (let ((seen (make-hash-table :test #'eq)))
-    (loop for cell = list then (cdr cell)
-          while (consp cell)
-          do (when (gethash cell seen)
-               (return-from %cycle-safe-alist-p nil))
-             (setf (gethash cell seen) t)
-             (let ((pair (car cell)))
-               (unless (and (consp pair)
-                            (or (stringp (car pair)) (symbolp (car pair))))
-                 (return-from %cycle-safe-alist-p nil)))
-          finally (return (null cell)))))
-
 (defun %walk-count (value counts)
   (unless (%container-p value)
     (return-from %walk-count))
@@ -90,16 +77,13 @@ the syntax matters (no Core / YAML 1.1 resolution check)."
                     (%walk-count k counts)
                     (%walk-count v counts))
                   value))
-        ((fset:map? value)
-         (fset:do-map (k v value)
-           (%walk-count k counts)
-           (%walk-count v counts)))
         ((and (vectorp value) (not (stringp value)))
          (loop for i from 0 below (length value)
                do (%walk-count (aref value i) counts)))
-        ((%cycle-safe-alist-p value)
-         ;; Emitted as a mapping: the values are the nodes, not the pairs.
+        ((%alist-map-p value)
+         ;; Emitted as a mapping: keys and values are the nodes, not the pairs.
          (dolist (pair value)
+           (%walk-count (car pair) counts)
            (%walk-count (cdr pair) counts)))
         ((consp value)
          (let ((seen (make-hash-table :test #'eq)))
@@ -311,9 +295,9 @@ line.  Any other nested container goes below as `key:' + newline."
         ((hash-table-p value)
          (loop for v being the hash-values of value
                thereis (graph-cyclic-p v visiting)))
-        ((fset:map? value)
-         (loop for (nil . v) in (%map-entries value nil)
-               thereis (graph-cyclic-p v visiting)))
+        ((%alist-map-p value)
+         (loop for (k . v) in value
+               thereis (or (graph-cyclic-p k visiting) (graph-cyclic-p v visiting))))
         ((and (vectorp value) (not (stringp value)))
          (loop for i from 0 below (length value)
                thereis (graph-cyclic-p (aref value i) visiting)))
@@ -493,7 +477,8 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
     ((floatp value)
      (%write-float value stream))
     ((%map-p value)
-     ;; #21: a hash-table is unordered (keys sorted); a replay-map keeps its order.
+     ;; #21, #23: a hash-table is unordered (keys sorted); an alist keeps its
+     ;; order, the first of a repeated key winning (as json-protocol).
      (%write-anchor value stream indent)
      (if (zerop (%map-count value))
          (write-string "{}" stream)
@@ -534,16 +519,6 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
                     (%indent stream indent))
                   (write-string "- " stream)
                   (emit-block (aref value i) stream (+ indent 2) :first t))))
-    ((and (consp value) (%cycle-safe-alist-p value))
-     ;; A shared alist is still a mapping (#9): the fresh table takes over
-     ;; its anchor, and the alist counts as emitted so later references
-     ;; (including ones inside its own values) become aliases.
-     (let ((ht (%alist-to-ht value))
-           (id (%anchor-id value)))
-       (when id
-         (setf (gethash ht (emit-ctx-ids *emit-ctx*)) id)
-         (%mark-emitted value))
-       (emit-block ht stream indent :first first)))
     ((consp value)
      (%write-anchor value stream indent)
      (let ((seen (make-hash-table :test #'eq))
@@ -566,15 +541,6 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
     (t
      (error 'yaml-encode-error
             :message (format nil "cannot encode ~S as YAML" value)))))
-
-(defun %alist-to-ht (alist)
-  (let ((ht (make-hash-table :test #'equal)))
-    (dolist (pair alist ht)
-      (setf (gethash (if (stringp (car pair))
-                         (car pair)
-                         (string-downcase (string (car pair))))
-                     ht)
-            (cdr pair)))))
 
 (defun %json-key (k)
   (multiple-value-bind (tag content) (%tag-view k)
@@ -625,8 +591,6 @@ content). Cycle → yaml-encode-error."
                 (write-char #\, stream))
               (emit-json (aref value i) stream visiting))
      (write-char #\] stream))
-    ((and (consp value) (%cycle-safe-alist-p value))
-     (emit-json (%alist-to-ht value) stream visiting))
     ((consp value)
      (write-char #\[ stream)
      (let ((seen (make-hash-table :test #'eq))

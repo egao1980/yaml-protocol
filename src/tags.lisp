@@ -164,15 +164,18 @@ earlier registration of TAG. Returns the resolved tag."
                    (if (stringp v)
                        (%resolve-scalar-raw v nil (yaml-tagged-style x))
                        (%raw-value v memo)))))))
-    ((fset:map? x)
-     ;; Ordered mode: an immutable map can't contain itself, so build it whole.
+    ((consp x)
+     ;; Ordered mode (#23): an alist; its first cell exists before its content.
      (multiple-value-bind (r found) (gethash x memo)
        (if found
            r
-           (let ((m (fset:empty-replay-map)))
-             (fset:do-map (k v x)
-               (setf m (fset:with m (stringify-key (%raw-value k memo)) (%raw-value v memo))))
-             (setf (gethash x memo) m)))))
+           (let ((head (list (cons nil nil))))
+             (setf (gethash x memo) head)
+             (loop for (k . v) in x
+                   for cell = head then (setf (cdr cell) (list (cons nil nil)))
+                   do (setf (car (car cell)) (stringify-key (%raw-value k memo))
+                            (cdr (car cell)) (%raw-value v memo)))
+             head))))
     ((hash-table-p x)
      (multiple-value-bind (r found) (gethash x memo)
        (if found
@@ -262,19 +265,14 @@ earlier registration of TAG. Returns the resolved tag."
                (setf (gethash x memo) x)
                (setf (yaml-tagged-value x) (%typed-value (yaml-tagged-value x) registry memo))
                x)))))))
-    ((fset:map? x)
-     ;; Ordered mode: build a new map when a handler changed something.
-     (multiple-value-bind (r found) (gethash x memo)
-       (if found
-           r
-           (let ((m (fset:empty-replay-map)) (changed nil))
-             (setf (gethash x memo) x)  ; an immutable map can't reach itself
-             (fset:do-map (k v x)
-               (let ((k2 (%typed-value k registry memo))
-                     (v2 (%typed-value v registry memo)))
-                 (unless (and (eq k k2) (eq v v2)) (setf changed t))
-                 (setf m (fset:with m k2 v2))))
-             (setf (gethash x memo) (if changed m x))))))
+    ((consp x)
+     ;; Ordered mode (#23): an alist, updated in place.
+     (unless (gethash x memo)
+       (setf (gethash x memo) x)
+       (dolist (pair x)
+         (setf (car pair) (%typed-value (car pair) registry memo)
+               (cdr pair) (%typed-value (cdr pair) registry memo))))
+     x)
     ((hash-table-p x)
      (unless (gethash x memo)
        (setf (gethash x memo) x)
