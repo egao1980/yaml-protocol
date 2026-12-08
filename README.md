@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.4.0** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.5.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -94,6 +94,23 @@ There is no recursive class map. Want a tree of CLOS objects → pass a function
 ```
 
 Handlers live in a `yaml-tag-registry`: `*yaml-tags*` by default, or `:tags` per call (`make-yaml-tag-registry`). A decode handler gets its content with nested handlers already applied. A handler that signals is a `yaml-tag-error` with `use-value` and `continue` (keep the `yaml-tagged`). `unregister-yaml-tag`, `find-yaml-tag`.
+
+0.5.0 (#19), as PyYAML / libyaml do:
+
+- **Style.** A tagged scalar is written in the style it was read in: plain, `'single'`, `"double"`, `|` literal, `>` folded (with `-` / `+` chomping). Each choice is parsed back first; text a style can't hold (a block scalar whose first line starts with a space, a newline in single quotes) is double-quoted.
+- **Collection keys.** A sequence or mapping key, tagged or not, is written `? key` / `: value`. Reads PyYAML's `? !!python/tuple` output too.
+- **Nodes that refer to themselves** (`&a !Node {self: *a}`) need the object before the content: register `:make` (tag → fresh object) and `:fill` (object content tag), PyYAML's two-step constructor. A one-step `:decode` node reached again inside its own content is a `yaml-tag-error` (PyYAML: "found unconstructable recursive node"); `continue` keeps the `yaml-tagged` there, `use-value` supplies another object.
+
+```lisp
+(defstruct node name self)
+(yaml-protocol:register-yaml-tag "!Node"
+  :make (lambda (tag) (declare (ignore tag)) (make-node))
+  :fill (lambda (n content tag) (declare (ignore tag))
+          (setf (node-name n) (gethash "name" content)
+                (node-self n) (gethash "self" content))))
+(let ((n (yaml-protocol:decode "&a !Node {name: n, self: *a}")))
+  (eq n (node-self n)))          ; => T
+```
 
 ## Conformance
 
