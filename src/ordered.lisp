@@ -1,17 +1,19 @@
 (in-package #:yaml-protocol)
 
-;;; Key order (#21).  DECODE :ORDERED T returns mappings as
-;;; FSET:REPLAY-MAPs, which keep keys in the order they were read.
+;;; Key order (#21, #23).  DECODE :ORDERED T returns mappings as alists,
+;;; which keep keys in the order they were read, as json-protocol writes
+;;; alists.  Alists are mutable, so aliases and cycles work.
 ;;;
 ;;; Composing still fills EQUAL hash-tables (aliases, cycles and merge
 ;;; keys work on them unchanged).  *KEY-ORDER* records each table's keys
 ;;; as they first arrive, and %TO-ORDERED rebuilds the document before the
-;;; tag passes, so tag handlers see replay-maps too.  The default (NIL)
+;;; tag passes, so tag handlers see alists too.  The default (NIL)
 ;;; costs one special-variable read per mapping entry.
 
 (defvar *decode-ordered* nil
-  "Default for DECODE :ORDERED. True → mappings decode to FSET:REPLAY-MAPs,
-which keep the document's key order; NIL → EQUAL hash-tables.")
+  "Default for DECODE :ORDERED. True → mappings decode to alists in the
+document's key order (an empty one to an empty hash-table); NIL → EQUAL
+hash-tables.")
 
 (defvar *key-order* nil
   "NIL, or an EQ hash-table: composed hash-table → adjustable vector of
@@ -34,36 +36,28 @@ its keys in first-insert order.")
         (coerce v 'list)
         (loop for k being the hash-keys of ht collect k))))
 
-(defvar +converting+ (make-symbol "CONVERTING")
-  "Memo mark: a mapping whose replay-map is being built.")
-
-(defun %ordered-cycle (ht)
-  "A mapping that contains itself through mappings only (`&a {self: *a}')
-has no immutable form. CONTINUE keeps HT, a hash-table, at that place."
-  (restart-case
-      (error 'yaml-parse-error
-             :message "a mapping that contains itself can't be an ordered map")
-    (continue ()
-      :report "Keep that mapping as a hash-table."
-      ht)))
-
 (defun %to-ordered (x memo)
-  "X with every composed hash-table replaced by a FSET:REPLAY-MAP in the
-recorded key order. Sequences and tagged nodes are updated in place."
+  "X with every composed hash-table replaced by an alist in the recorded
+key order. The alist's first cell exists before its content, so a mapping
+that contains itself (`&a {self: *a}') works. An empty mapping stays an
+empty hash-table: NIL would read back as false. Sequences and tagged nodes
+are updated in place."
   (cond
     ((hash-table-p x)
      (multiple-value-bind (r found) (gethash x memo)
-       (cond
-         ((and found (eq r +converting+)) (%ordered-cycle x))
-         (found r)
-         (t
-          (setf (gethash x memo) +converting+)
-          (let ((m (fset:empty-replay-map)))
-            (dolist (k (%ordered-keys x))
-              (multiple-value-bind (v present) (gethash k x)
-                (when present
-                  (setf m (fset:with m (%to-ordered k memo) (%to-ordered v memo))))))
-            (setf (gethash x memo) m))))))
+       (if found
+           r
+           (let ((keys (remove-if-not (lambda (k) (nth-value 1 (gethash k x)))
+                                      (%ordered-keys x))))
+             (if (null keys)
+                 (setf (gethash x memo) x)
+                 (let ((head (list (cons nil nil))))
+                   (setf (gethash x memo) head)
+                   (loop for k in keys
+                         for cell = head then (setf (cdr cell) (list (cons nil nil)))
+                         do (setf (car (car cell)) (%to-ordered k memo)
+                                  (cdr (car cell)) (%to-ordered (gethash k x) memo)))
+                   head))))))
     ((and (vectorp x) (not (stringp x)))
      (unless (gethash x memo)
        (setf (gethash x memo) x)
@@ -77,27 +71,63 @@ recorded key order. Sequences and tagged nodes are updated in place."
      x)
     (t x)))
 
-;;; Mappings of either kind, for the passes that read them.
+;;; Mappings of either kind, for the passes that read them.  An alist is
+;;; a mapping when every element is a pair whose key is a string, symbol,
+;;; sequence vector, tagged value or alist (the keys decode gives); else a
+;;; list is a sequence.
+
+(defun %alist-key-p (k &optional (nested t))
+  (or (stringp k)
+      (symbolp k)
+      (and (vectorp k) (not (stringp k)))
+      (yaml-tagged-p k)
+      (and nested (consp k) (%alist-map-p k nil))))
+
+(defun %proper-list-p (x)
+  "X is a proper list: not dotted, not circular."
+  (loop for fast = x then (cddr fast)
+        for slow = x then (cdr slow)
+        for first = t then nil
+        do (cond ((null fast) (return t))
+                 ((atom fast) (return nil))
+                 ((null (cdr fast)) (return t))
+                 ((atom (cdr fast)) (return nil))
+                 ((and (not first) (eq fast slow)) (return nil)))))
+
+(defun %alist-map-p (x &optional (nested t))
+  "X is a proper list of pairs with mapping keys."
+  (and (consp x)
+       (%proper-list-p x)
+       (every (lambda (pair) (and (consp pair) (%alist-key-p (car pair) nested))) x)))
 
 (declaim (inline %map-p))
 (defun %map-p (x)
-  (or (hash-table-p x) (fset:map? x)))
+  (or (hash-table-p x) (%alist-map-p x)))
 
 (defun %map-count (m)
-  (if (hash-table-p m) (hash-table-count m) (fset:size m)))
+  (if (hash-table-p m) (hash-table-count m) (length m)))
+
+(defun %alist-entry-key (k)
+  "json-protocol: a symbol key is its downcased name."
+  (if (and (symbolp k) k (not (eq k t)) (not (eq k :null)))
+      (string-downcase (symbol-name k))
+      k))
 
 (defun %map-entries (m sort-hash-tables)
-  "M's entries as (key . value): a replay-map (any FSET map) in its own
-order; a hash-table in recorded order, sorted by SORT-HASH-TABLES (a
-predicate on keys) when given, else hash order."
+  "M's entries as (key . value): an alist in its order (the first of a
+repeated key wins); a hash-table in recorded order, sorted by
+SORT-HASH-TABLES (a predicate on keys) when given."
   (if (hash-table-p m)
       (let ((pairs (mapcar (lambda (k) (cons k (gethash k m))) (%ordered-keys m))))
         (if sort-hash-tables
             (stable-sort pairs sort-hash-tables :key #'car)
             pairs))
-      (let ((pairs '()))
-        (fset:do-map (k v m) (push (cons k v) pairs))
-        (nreverse pairs))))
+      (let ((seen (make-hash-table :test #'equal)) (pairs '()))
+        (dolist (pair m (nreverse pairs))
+          (let ((k (%alist-entry-key (car pair))))
+            (unless (gethash k seen)
+              (setf (gethash k seen) t)
+              (push (cons k (cdr pair)) pairs)))))))
 
 (defun ordered-documents (docs)
   "DOCS (a list) with their mappings as replay-maps, when *KEY-ORDER* is on."

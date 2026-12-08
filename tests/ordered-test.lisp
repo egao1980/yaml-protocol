@@ -1,18 +1,15 @@
 (in-package #:yaml-protocol/tests)
 
-;;; Key order (#21): :ordered t → FSET:REPLAY-MAPs in document order.
+;;; Key order (#21, #23): :ordered t → alists in document order.
 
-(defun %keys (m)
-  (let ((ks '()))
-    (fset:do-map (k v m) (declare (ignore v)) (push k ks))
-    (nreverse ks)))
+(defun %keys (m) (mapcar #'car m))
 
-(defun %get (m k) (fset:lookup m k))
+(defun %get (m k) (cdr (assoc k m :test #'equal)))
 
 (deftest ordered-keeps-document-order
   (let* ((text (format nil "zeta: 1~%alpha:~%  y: 2~%  b: 3~%mid: [x, {q: 1, a: 2}]~%"))
          (v (decode text :ordered t)))
-    (ok (fset:replay-map? v))
+    (ok (consp v))
     (ok (equal '("zeta" "alpha" "mid") (%keys v)))
     (ok (equal '("y" "b") (%keys (%get v "alpha"))))
     (ok (equal '("q" "a") (%keys (aref (%get v "mid") 1))))
@@ -23,7 +20,7 @@
                  (encode v :style :json))))
   (ok (hash-table-p (decode "b: 1")) "default stays hash-table")
   (let ((*decode-ordered* t))
-    (ok (fset:replay-map? (decode "b: 1")) "*decode-ordered*")))
+    (ok (equal '(("b" . 1)) (decode "b: 1")) "*decode-ordered*")))
 
 (deftest ordered-duplicates-and-merges
   (let ((v (decode (format nil "a: 1~%b: 2~%a: 3~%") :ordered t)))
@@ -40,12 +37,28 @@
     (ok (eq (%get v "a") (%get v "b")) "aliases stay EQ"))
   (let ((v (decode "&s [1, {back: *s}]" :ordered t)))
     (ok (eq v (%get (aref v 1) "back")) "cycles through a sequence work"))
-  (ok (signals (decode "&m {self: *m}" :ordered t) 'yaml-parse-error)
-      "a mapping can't contain itself")
-  (let ((v (handler-bind ((yaml-parse-error #'continue))
-             (decode "&m {self: *m}" :ordered t))))
-    (ok (fset:replay-map? v))
-    (ok (hash-table-p (%get v "self")) "continue: a hash-table at the back reference")))
+  (let ((v (decode "&m {name: n, self: *m}" :ordered t)))
+    (ok (eq v (%get v "self")) "a mapping that contains itself")
+    (ok (string= (format nil "&id1~%name: n~%self: *id1~%") (encode v)))
+    (let ((again (decode (encode v) :ordered t)))
+      (ok (eq again (%get again "self")))))
+  (let ((v (decode "&m {k: !T {back: *m}}" :ordered t)))
+    (multiple-value-bind (typed raw) (decode "&m {k: !T {back: *m}}" :ordered t)
+      (declare (ignore typed))
+      (ok (eq raw (%get (%get raw "k") "back")) "raw keeps the cycle"))
+    (ok (eq v (%get (yaml-tagged-value (%get v "k")) "back")))))
+
+(deftest ordered-empty-and-alist-input
+  (let ((v (decode "a: {}" :ordered t)))
+    (ok (hash-table-p (%get v "a")) "an empty mapping is an empty hash-table")
+    (ok (string= (format nil "a: {}~%") (encode v))))
+  (ok (string= (format nil "zeta: 1~%alpha: 2~%") (encode '((:zeta . 1) ("alpha" . 2))))
+      "alists are written in their order, symbol keys downcased")
+  (ok (string= (format nil "a: 1~%") (encode '(("a" . 1) ("a" . 2))))
+      "the first of a repeated key wins, as json-protocol")
+  (ok (string= "{\"b\":1,\"a\":2}" (encode '(("b" . 1) ("a" . 2)) :style :json)))
+  (ok (string= (format nil "- - 1~%  - 2~%") (encode '((1 2))))
+      "a list of lists stays a sequence"))
 
 (deftest ordered-tags
   (multiple-value-bind (typed raw)
