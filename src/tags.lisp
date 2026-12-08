@@ -22,10 +22,19 @@
 ;;; Handlers: REGISTER-YAML-TAG in a YAML-TAG-REGISTRY (*YAML-TAGS* by
 ;;; default, or :TAGS per call).  :DECODE (content tag) → object; it sees
 ;;; its content with nested handlers already applied.  :ENCODE object →
-;;; content for objects of :TYPE; a second value overrides the tag.  A
-;;; decode handler that signals is a YAML-TAG-ERROR with USE-VALUE (an
-;;; object to use) and CONTINUE (keep the YAML-TAGGED).  A cycle that runs
-;;; back into a node whose handler has not returned yet sees the wrapper.
+;;; content for objects of :TYPE; a second value overrides the tag.
+;;;
+;;; Cycles (#19): a node that refers back to itself (`&a !Node {self: *a}')
+;;; needs its object before its content exists, as PyYAML's two-step
+;;; constructors (`yield obj', then fill).  :MAKE (tag) → a fresh object,
+;;; used for every reference; :FILL (object content tag) then sets it up
+;;; from the content, which may hold the object itself.  A one-step
+;;; :DECODE node reached again while its content is still being built is
+;;; a YAML-TAG-ERROR (PyYAML: "found unconstructable recursive node").
+;;;
+;;; A handler that signals, or such a cycle, is a YAML-TAG-ERROR with
+;;; USE-VALUE (an object to use) and CONTINUE (keep the YAML-TAGGED; after
+;;; :FILL, keep the object as it is).
 ;;;
 ;;; Encode: YAML-TAGGED and registered objects are written with their tag
 ;;; (`!!x', `!x' or `!<uri>').  :json style has no tags: it writes the
@@ -72,12 +81,14 @@ tag:yaml.org,2002:x with %XX decoded; `!x' and full tags as given."
 
 ;;; Registry
 
-(defstruct (yaml-tag-entry (:constructor %make-yaml-tag-entry (tag decode encode type))
+(defstruct (yaml-tag-entry (:constructor %make-yaml-tag-entry (tag decode encode type make fill))
                            (:copier nil))
   (tag "" :type string)
   (decode nil)
   (encode nil)
-  (type nil))
+  (type nil)
+  (make nil)
+  (fill nil))
 
 (defstruct (yaml-tag-registry (:constructor make-yaml-tag-registry ())
                               (:copier nil))
@@ -89,19 +100,25 @@ tag:yaml.org,2002:x with %XX decoded; `!x' and full tags as given."
   "Default tag registry for DECODE / ENCODE. Register at load time; pass
 :TAGS for a per-call registry.")
 
-(defun register-yaml-tag (tag &key decode encode type (registry *yaml-tags*))
-  "Handle TAG (any spelling NORMALIZE-TAG takes). DECODE: (content tag) →
-object. ENCODE: object of TYPE → content (second value: tag). Replaces an
+(defun register-yaml-tag (tag &key decode make fill encode type (registry *yaml-tags*))
+  "Handle TAG (any spelling NORMALIZE-TAG takes).
+DECODE: (content tag) → object. Or two-step, for nodes that refer to
+themselves: MAKE (tag) → object, then FILL (object content tag).
+ENCODE: object of TYPE → content (second value: tag). Replaces an
 earlier registration of TAG. Returns the resolved tag."
   (check-type registry yaml-tag-registry)
-  (when (and encode (null type))
-    (error 'yaml-error :message (format nil "tag ~A: :encode needs :type" tag)))
+  (flet ((bad (why) (error 'yaml-error :message (format nil "tag ~A: ~A" tag why))))
+    (when (and encode (null type)) (bad ":encode needs :type"))
+    (when (and decode make) (bad "give :decode or :make, not both"))
+    (when (and fill (null make)) (bad ":fill needs :make")))
   (let ((name (normalize-tag tag)))
     (unregister-yaml-tag name :registry registry)
     (let ((entry (%make-yaml-tag-entry name
                                        (and decode (coerce decode 'function))
                                        (and encode (coerce encode 'function))
-                                       type)))
+                                       type
+                                       (and make (coerce make 'function))
+                                       (and fill (coerce fill 'function)))))
       (setf (gethash name (yaml-tag-registry-by-tag registry)) entry)
       (when encode
         (setf (yaml-tag-registry-by-type registry)
@@ -118,12 +135,14 @@ earlier registration of TAG. Returns the resolved tag."
     (remhash name (yaml-tag-registry-by-tag registry))))
 
 (defun find-yaml-tag (tag &key (registry *yaml-tags*))
-  "→ (values decode encode type) for TAG, or NIL."
+  "→ (values decode encode type make fill) for TAG, or NIL."
   (let ((entry (gethash (normalize-tag tag) (yaml-tag-registry-by-tag registry))))
     (and entry
          (values (yaml-tag-entry-decode entry)
                  (yaml-tag-entry-encode entry)
-                 (yaml-tag-entry-type entry)))))
+                 (yaml-tag-entry-type entry)
+                 (yaml-tag-entry-make entry)
+                 (yaml-tag-entry-fill entry)))))
 
 (defun %encoder-for (object registry)
   "The first entry whose :TYPE OBJECT is, or NIL."
@@ -175,40 +194,65 @@ earlier registration of TAG. Returns the resolved tag."
              (format s "YAML tag ~A: decode handler failed~@[: ~A~]"
                      (yaml-tag-error-tag c) (yaml-tag-error-cause c)))))
 
-(defun %call-decoder (decoder wrapper content)
-  "DECODER on CONTENT. A failure is a YAML-TAG-ERROR with USE-VALUE and
-CONTINUE (keep WRAPPER)."
-  (let ((tag (yaml-tagged-tag wrapper)))
-    (handler-case (funcall decoder content tag)
-      (error (e)
-        (restart-case
-            (error 'yaml-tag-error
-                   :tag tag :cause e
-                   :message (format nil "tag ~A: ~A" tag e))
-          (use-value (object)
-            :report "Use another object for this node."
-            object)
-          (continue ()
-            :report "Keep the node as a YAML-TAGGED."
-            wrapper))))))
+(defun %tag-failure (tag cause keep &optional message)
+  "Signal YAML-TAG-ERROR for TAG; USE-VALUE returns its object, CONTINUE KEEP."
+  (restart-case
+      (error 'yaml-tag-error
+             :tag tag :cause cause
+             :message (or message (format nil "tag ~A: ~A" tag cause)))
+    (use-value (object)
+      :report "Use another object for this node."
+      object)
+    (continue ()
+      :report "Keep the node as it is."
+      keep)))
+
+(defun %call-handler (fn keep tag &rest args)
+  "FN on ARGS; a failure is a YAML-TAG-ERROR (CONTINUE returns KEEP)."
+  (handler-case (apply fn args)
+    (error (e) (%tag-failure tag e keep))))
+
+(defvar +in-progress+ (make-symbol "IN-PROGRESS")
+  "Memo mark: a one-step node whose content is being built.")
 
 (defun %typed-value (x registry memo)
   "X with registered decode handlers applied (containers updated in place)."
   (cond
     ((yaml-tagged-p x)
      (multiple-value-bind (r found) (gethash x memo)
-       (if found
-           r
-           (let ((decoder (let ((entry (gethash (yaml-tagged-tag x)
-                                                (yaml-tag-registry-by-tag registry))))
-                            (and entry (yaml-tag-entry-decode entry)))))
-             ;; In progress: a cycle back here sees the wrapper.
-             (setf (gethash x memo) x)
-             (setf (yaml-tagged-value x) (%typed-value (yaml-tagged-value x) registry memo))
-             (setf (gethash x memo)
-                   (if decoder
-                       (%call-decoder decoder x (yaml-tagged-value x))
-                       x))))))
+       (cond
+         ((and found (eq r +in-progress+))
+          (let ((tag (yaml-tagged-tag x)))
+            (%tag-failure tag nil x
+                          (format nil "tag ~A: the node refers to itself; register it with :make / :fill"
+                                  tag))))
+         (found r)
+         (t
+          (let* ((tag (yaml-tagged-tag x))
+                 (entry (gethash tag (yaml-tag-registry-by-tag registry))))
+            (cond
+              ((and entry (yaml-tag-entry-make entry))
+               ;; Two-step: every reference, cycles included, gets OBJ.
+               (let ((obj (%call-handler (yaml-tag-entry-make entry) x tag tag)))
+                 (setf (gethash x memo) obj)
+                 (let ((content (%typed-value (yaml-tagged-value x) registry memo))
+                       (fill (yaml-tag-entry-fill entry)))
+                   (if (eq obj x)
+                       (setf (yaml-tagged-value x) content) ; :make failed, CONTINUE
+                       (when fill
+                         (%call-handler fill obj tag obj content tag))))
+                 obj))
+              ((and entry (yaml-tag-entry-decode entry))
+               (setf (gethash x memo) +in-progress+)
+               (setf (yaml-tagged-value x) (%typed-value (yaml-tagged-value x) registry memo))
+               (setf (gethash x memo)
+                     (%call-handler (yaml-tag-entry-decode entry) x tag
+                                    (yaml-tagged-value x) tag)))
+              (t
+               ;; No handler: the wrapper stays; its content may hold handled nodes.
+               (setf (gethash x memo) x)
+               (setf (yaml-tagged-value x) (%typed-value (yaml-tagged-value x) registry memo))
+               x)))))))
     ((hash-table-p x)
      (unless (gethash x memo)
        (setf (gethash x memo) x)

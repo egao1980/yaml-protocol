@@ -133,6 +133,95 @@ the syntax matters (no Core / YAML 1.1 resolution check)."
   (or (not (%nonempty-container-p value))
       (and (%anchor-id value) (%already-emitted-p value))))
 
+;;; A tagged scalar keeps the style it was read in (#19): plain, 'single',
+;;; "double", | literal or > folded.  Each candidate is parsed back and
+;;; used only if it gives the same text; double-quoted always does.
+
+(defun %scalar-reads-back-p (text content)
+  "T when the document `!t TEXT' is one scalar whose value is CONTENT."
+  (let ((events (handler-case (parse-events-from-string
+                                ;; In the output a line break always follows.
+                                (concatenate 'string "!t " text (string #\Newline)))
+                  (error () nil))))
+    (and events
+         (let ((scalars 0) (value nil))
+           (loop for i from 0 below (yaml-events-count events)
+                 do (case (event-kind events i)
+                      ((:sequence-start :mapping-start :alias)
+                       (return-from %scalar-reads-back-p nil))
+                      (:scalar (incf scalars)
+                       (setf value (event-value events i)))))
+           (and (= scalars 1) (equal value content))))))
+
+(defun %render-single (content)
+  (and (not (find #\Newline content))
+       (not (find-if #'%nonprintable-char-p content))
+       (with-output-to-string (o)
+         (write-char #\' o)
+         (loop for c across content
+               do (if (char= c #\') (write-string "''" o) (write-char c o)))
+         (write-char #\' o))))
+
+(defun %block-body (content)
+  "→ (values LINES CHOMP) for a block scalar, or NIL when one can't hold
+CONTENT (no indentation indicator: a first line may not start blank)."
+  (let* ((end (length (string-right-trim '(#\Newline) content)))
+         (trailing (- (length content) end))
+         (lines (uiop:split-string (subseq content 0 end) :separator '(#\Newline))))
+    (and (plusp end)
+         (not (find-if (lambda (c)
+                         (and (char/= c #\Newline)
+                              (or (%nonprintable-char-p c) (char= c #\Return))))
+                       content))
+         (not (%plain-blank-p (char (first lines) 0)))
+         (values lines (case trailing (0 "-") (1 "") (t "+"))))))
+
+(defun %render-block (content style indent)
+  "| or > text with lines at INDENT (at least 2), or NIL."
+  (multiple-value-bind (lines chomp) (%block-body content)
+    (when lines
+      (let ((pad (make-string (max indent 2) :initial-element #\Space))
+            (trailing (- (length content)
+                         (length (string-right-trim '(#\Newline) content)))))
+        (with-output-to-string (o)
+          (write-char (if (eq style :literal) #\| #\>) o)
+          (write-string chomp o)
+          (loop for (line . more) on lines
+                do (write-char #\Newline o)
+                   (if (string= line "")
+                       nil
+                       (progn (write-string pad o) (write-string line o)))
+                   ;; Folded: after a text line, k content breaks are k
+                   ;; empty lines (one break alone would fold to a space).
+                   (when (and more (eq style :folded) (string/= line ""))
+                     (write-char #\Newline o)))
+          (when (> trailing 1)
+            (dotimes (i (1- trailing)) (write-char #\Newline o))))))))
+
+(defun %styled-scalar-text (content style indent)
+  "CONTENT written in STYLE if it reads back the same, else NIL."
+  (let ((text (case style
+                (:plain (and (plusp (length content))
+                             (not (find #\Newline content))
+                             (not (find-if #'%nonprintable-char-p content))
+                             (not (%plain-blank-p (char content 0)))
+                             (not (%plain-blank-p (char content (1- (length content)))))
+                             content))
+                (:single (%render-single content))
+                ((:literal :folded) (%render-block content style indent))
+                (t nil))))
+    (and text
+         ;; Block text is checked at the root with its own indentation.
+         (%scalar-reads-back-p text content)
+         text)))
+
+(defun %write-tagged-scalar (content style stream indent)
+  (let ((text (or (and style (%styled-scalar-text content style indent))
+                  (and (null style) (%tagged-plain-p content) content))))
+    (if text
+        (write-string text stream)
+        (%emit-quoted content stream))))
+
 (defun %write-tagged (value tag content stream indent)
   "`[&idN ]!tag' then the content: a scalar on the same line, a non-empty
 collection on the next lines at INDENT."
@@ -148,12 +237,32 @@ collection on the next lines at INDENT."
      (emit-block content stream indent :first t))
     ((stringp content)
      (write-char #\Space stream)
-     (if (%tagged-plain-p content)
-         (write-string content stream)
-         (%emit-quoted content stream)))
+     (%write-tagged-scalar content
+                           (and (yaml-tagged-p value) (yaml-tagged-style value))
+                           stream indent))
     (t
      (write-char #\Space stream)
      (emit-block content stream indent :first t))))
+
+(defun %complex-key-p (k)
+  "A key written as `? key': a collection, or a tag on a collection."
+  (multiple-value-bind (tag content) (%tag-view k)
+    (if tag
+        (not (or (stringp content) (not (%container-p content))))
+        (and (%container-p k) t))))
+
+(defun %key< (a b)
+  "Scalar keys sorted by text, then `? ' keys in table order."
+  (let ((ca (%complex-key-p a)) (cb (%complex-key-p b)))
+    (cond ((and (not ca) (not cb))
+           (string< (%key-text a) (%key-text b)))
+          (t (and (not ca) cb)))))
+
+(defun %key-text (k)
+  (multiple-value-bind (tag content) (%tag-view k)
+    (cond ((and tag (stringp content)) content)
+          ((stringp k) k)
+          (t (princ-to-string k)))))
 
 (defun %write-key (k stream)
   "A mapping key: a string, a tagged scalar (`!tag text'), or its printed form."
@@ -166,8 +275,10 @@ collection on the next lines at INDENT."
            (write-string content stream)
            (%emit-quoted content stream)))
       (tag
-       (error 'yaml-encode-error
-              :message (format nil "tagged key ~A: only scalar content is supported" tag)))
+       ;; A non-string scalar (a number from an encoder); collections go `? '.
+       (write-string (tag-shorthand tag) stream)
+       (write-char #\Space stream)
+       (emit-block content stream 0 :first t))
       (t
        (let ((ks (if (stringp k) k (princ-to-string k))))
          (if (%safe-plain-p ks)
@@ -378,15 +489,23 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
      (%write-anchor value stream indent)
      (if (zerop (hash-table-count value))
          (write-string "{}" stream)
-         (let ((keys (sort (loop for k being the hash-keys of value
-                                 collect k)
-                           #'string< :key #'princ-to-string)))
+         (let ((keys (stable-sort (loop for k being the hash-keys of value
+                                        collect k)
+                                  #'%key<)))
            (loop for k in keys
                  for i from 0
                  do (unless (and first (zerop i))
                       (write-char #\Newline stream)
                       (%indent stream indent))
-                    (%write-key k stream)
+                    ;; #19: a collection key (tagged or not) is `? key'
+                    ;; with its `:' on the next line, as PyYAML writes it.
+                    (if (%complex-key-p k)
+                        (progn
+                          (write-string "? " stream)
+                          (emit-block k stream (+ indent 2) :first t)
+                          (write-char #\Newline stream)
+                          (%indent stream indent))
+                        (%write-key k stream))
                     (let ((v (gethash k value)))
                       ;; yaml-protocol#7: the separating space belongs to a
                       ;; value on the key's line, never before a line break.
