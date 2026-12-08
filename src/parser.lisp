@@ -446,24 +446,12 @@
         (setf acc (+ (* acc 16)
                      (digit-char-p c 16)))))))
 
-(defun percent-decode (s)
-  (with-output-to-string (o)
-    (loop with i = 0
-          with n = (length s)
-          while (< i n)
-          do (let ((c (char s i)))
-               (if (and (char= c #\%) (<= (+ i 3) n)
-                        (hex-digit-p (char s (1+ i)))
-                        (hex-digit-p (char s (+ i 2))))
-                   (progn
-                     (write-char (code-char
-                                  (+ (* 16 (digit-char-p (char s (1+ i)) 16))
-                                     (digit-char-p (char s (+ i 2)) 16)))
-                                 o)
-                     (incf i 3))
-                   (progn
-                     (write-char c o)
-                     (incf i)))))))
+(defun percent-decode (ys s)
+  "Tag text S with %XX escapes decoded as UTF-8 (YAML 1.2 tags are URIs).
+   A malformed escape or invalid UTF-8 fails the parse."
+  (handler-case (encoding-protocol:percent-decode s)
+    (encoding-protocol:encoding-error (e)
+      (fail-parse ys "bad tag escape: ~a" e))))
 
 (defun resolve-tag (ys raw)
   "Resolve a tag token (!foo, !!str, !e!name, !<uri>, !) against handles."
@@ -477,19 +465,19 @@
     ((and (>= (length raw) 2) (char= (char raw 0) #\!)
           (char= (char raw 1) #\!))
      (concatenate 'string (gethash "!!" (ys-tag-handles ys) "tag:yaml.org,2002:")
-                  (percent-decode (subseq raw 2))))
+                  (percent-decode ys (subseq raw 2))))
     ((char= (char raw 0) #\!)
      (let* ((rest (subseq raw 1))
             (bang (position #\! rest)))
        (if bang
            (let* ((handle (concatenate 'string "!" (subseq rest 0 (1+ bang))))
-                  (suffix (percent-decode (subseq rest (1+ bang))))
+                  (suffix (percent-decode ys (subseq rest (1+ bang))))
                   (prefix (gethash handle (ys-tag-handles ys))))
              (unless prefix
                (fail-parse ys "undefined tag handle ~A" handle))
              (concatenate 'string prefix suffix))
            (let ((prefix (gethash "!" (ys-tag-handles ys) "!")))
-             (concatenate 'string prefix (percent-decode rest))))))
+             (concatenate 'string prefix (percent-decode ys rest))))))
     (t raw)))
 
 (defun ns-tag-char-p (c)

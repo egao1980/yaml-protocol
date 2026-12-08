@@ -29,10 +29,10 @@
   "sha256:be75f6a771574fa4393889daa15cf358609ab2041126da7243da753844501088"
   :registry "https://ghcr.io" :source-digest
   "sha256:6f39f1e7c4ffa0bd0db66b08868300aa0a1ed2cfb43603dcd43badbb63c8a809")
- (:system "encoding-protocol" :version "0.6.2" :index-digest
-  "sha256:be32fd27545249061347d1ec7bc05b8a843c93ccd3382a2bea0c6163dcfb6809"
+ (:system "encoding-protocol" :version "0.7.0" :index-digest
+  "sha256:70db1a8a3ee467aa0857cdfd150227bc901a6fb4376f21aa8bf0eb31bb3010c0"
   :registry "https://ghcr.io" :source-digest
-  "sha256:ee6ff3191f9de4f753e6e14af2d77db51e526e2d0c2b6f4bf1dbf3c60e103971")
+  "sha256:8caa78cf1b78e1310ff2a19a18b91c7b2989b52251fe922087efcf7a0f884417")
  (:system "flexi-streams" :version "1.0.20" :index-digest
   "sha256:67ae099cdd9e2a27a9b46c3636b305a45efff21bf37bb835f04713607bb334e0"
   :registry "https://ghcr.io" :source-digest
@@ -70,4 +70,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("yaml-protocol.asd"
-   "sha256:165daaf67aab9cac7a8d7ad115c8e84cb35593f4d572bbed8df64c4c24bfd735")))
+   "sha256:0a1d58a825f8573ff25173de5008db05e32d9a2c0837be5fd7beb8e35076ce40")))
