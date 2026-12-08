@@ -20,7 +20,7 @@ registered in *EMIT-TAGS*; NIL for anything else."
      (values (yaml-tagged-tag value) (yaml-tagged-value value)))
     ((or (null *emit-tags*)
          (null (yaml-tag-registry-by-type *emit-tags*))
-         (typep value '(or string number symbol hash-table vector cons)))
+         (typep value '(or string number symbol hash-table fset:map vector cons)))
      nil)
     (t
      (let ((hit (and *emit-views* (gethash value *emit-views*))))
@@ -52,14 +52,14 @@ the syntax matters (no Core / YAML 1.1 resolution check)."
   (emitted (make-hash-table :test #'eq)))
 
 (defun %container-p (value)
-  (or (hash-table-p value)
+  (or (%map-p value)
       (and (vectorp value) (not (stringp value)))
       (consp value)
       (%tag-view-p value)))
 
 (defun %nonempty-container-p (value)
   (cond
-    ((hash-table-p value) (plusp (hash-table-count value)))
+    ((%map-p value) (plusp (%map-count value)))
     ((and (vectorp value) (not (stringp value))) (plusp (length value)))
     ((consp value) t)
     (t nil)))
@@ -90,6 +90,10 @@ the syntax matters (no Core / YAML 1.1 resolution check)."
                     (%walk-count k counts)
                     (%walk-count v counts))
                   value))
+        ((fset:map? value)
+         (fset:do-map (k v value)
+           (%walk-count k counts)
+           (%walk-count v counts)))
         ((and (vectorp value) (not (stringp value)))
          (loop for i from 0 below (length value)
                do (%walk-count (aref value i) counts)))
@@ -307,6 +311,9 @@ line.  Any other nested container goes below as `key:' + newline."
         ((hash-table-p value)
          (loop for v being the hash-values of value
                thereis (graph-cyclic-p v visiting)))
+        ((fset:map? value)
+         (loop for (nil . v) in (%map-entries value nil)
+               thereis (graph-cyclic-p v visiting)))
         ((and (vectorp value) (not (stringp value)))
          (loop for i from 0 below (length value)
                thereis (graph-cyclic-p (aref value i) visiting)))
@@ -485,14 +492,13 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
      (princ value stream))
     ((floatp value)
      (%write-float value stream))
-    ((hash-table-p value)
+    ((%map-p value)
+     ;; #21: a hash-table is unordered (keys sorted); a replay-map keeps its order.
      (%write-anchor value stream indent)
-     (if (zerop (hash-table-count value))
+     (if (zerop (%map-count value))
          (write-string "{}" stream)
-         (let ((keys (stable-sort (loop for k being the hash-keys of value
-                                        collect k)
-                                  #'%key<)))
-           (loop for k in keys
+         (let ((entries (%map-entries value #'%key<)))
+           (loop for (k . v) in entries
                  for i from 0
                  do (unless (and first (zerop i))
                       (write-char #\Newline stream)
@@ -506,7 +512,7 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
                           (write-char #\Newline stream)
                           (%indent stream indent))
                         (%write-key k stream))
-                    (let ((v (gethash k value)))
+                    (progn
                       ;; yaml-protocol#7: the separating space belongs to a
                       ;; value on the key's line, never before a line break.
                       (write-char #\: stream)
@@ -600,17 +606,17 @@ content). Cycle → yaml-encode-error."
      (princ value stream))
     ((floatp value)
      (%write-float value stream :non-finite :error))
-    ((hash-table-p value)
+    ((%map-p value)
      (write-char #\{ stream)
-     (let ((keys (sort (loop for k being the hash-keys of value collect k)
-                       #'string< :key #'%json-key)))
-       (loop for k in keys
+     (let ((entries (%map-entries value (lambda (a b)
+                                          (string< (%json-key a) (%json-key b))))))
+       (loop for (k . v) in entries
              for i from 0
              do (unless (zerop i)
                   (write-char #\, stream))
                 (%emit-quoted (%json-key k) stream)
                 (write-char #\: stream)
-                (emit-json (gethash k value) stream visiting)))
+                (emit-json v stream visiting)))
      (write-char #\} stream))
     ((and (vectorp value) (not (stringp value)))
      (write-char #\[ stream)

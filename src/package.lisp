@@ -35,6 +35,7 @@
 
            #:encode
            #:decode
+           #:*decode-ordered*
            #:decode-all
            #:encode-to-octets
            #:decode-octets

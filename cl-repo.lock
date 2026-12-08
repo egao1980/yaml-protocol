@@ -41,12 +41,27 @@
   "sha256:dbf59939d4b1fae0e29c88674aa00ab45e21236e4e9c1cd97ad37ab3b29c202f"
   :registry "https://ghcr.io" :source-digest
   "sha256:13a7f9d544e0f111204e794a2d189c1f2b6ba9fd7407a4f0fefe414111438b0d")
+ (:system "fset" :version "2.4.4" :index-digest
+  "sha256:51c4412335dd2010ee9244ec2dcbd882dd5cd4aef3253fe86c7ba50c1e4e3a00"
+  :registry "https://ghcr.io")
  (:system "json-backend-jzon" :version "0.3.1" :index-digest
   "sha256:33c93ecbd6cb19d9480157ff2750aec2be626e0f3f600ad9ad15877910fdd581"
   :registry "https://ghcr.io" :source-digest
   "sha256:567bdf389636546992151fc1c2ad2245c26d953f946efb22eebf45b39d2c6749")
  (:system "json-protocol" :version "0.3.0" :index-digest
   "sha256:0c16cdd128ce8742ebd6aaa6fa1f9f89e8683351c52f32b00a96153b00d1a02c"
+  :registry "https://ghcr.io")
+ (:system "mgl-pax-bootstrap" :version "0.5" :index-digest
+  "sha256:e63ddd6be258ac98fa5300f16f4abe53df79e3609c7cbb5115501cb090b0e595"
+  :registry "https://ghcr.io")
+ (:system "misc-extensions" :version "4.3.2" :index-digest
+  "sha256:e31a8796c3a197b4a756bd46cd4cd38b31b7d8eae502221cdcc3af568930edfd"
+  :registry "https://ghcr.io")
+ (:system "mt19937" :version "1.1" :index-digest
+  "sha256:6adcb58df69aa0e610dc1fcbe4f8e06b0b8c41a59932a0bf707af17bddefdb86"
+  :registry "https://ghcr.io")
+ (:system "named-readtables" :version "0.9" :index-digest
+  "sha256:cd0dc20b3617cd40d23f627e1567a66f71cc5e0cde599ce128d738e9dcbe2145"
   :registry "https://ghcr.io")
  (:system "rove" :version "0.13.3" :index-digest
   "sha256:0091f1a087230a6e0b7f916c4a6305b4d601ed5ac44029f2b92a3eaed7a5b51e"
@@ -70,4 +85,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("yaml-protocol.asd"
-   "sha256:eb3d242dac15682a0e0a1c7d7d61d78c8912258ad2bdf683b128932d5d5fb96a")))
+   "sha256:1a693b686e215fc37b510a8ce95fce0684e245f7beb109eee5e9c3c4cff2a0ee")))

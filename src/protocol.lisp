@@ -18,11 +18,12 @@
    :json is optional (JSON-schema YAML), never the default.
    TAGS is the tag registry for registered types (src/tags.lisp)."))
 
-(defgeneric backend-decode (backend source &key all object-class tags)
+(defgeneric backend-decode (backend source &key all object-class tags ordered)
   (:documentation "Decode SOURCE (string, octets, or character stream).
    ALL true → vector of documents.
    OBJECT-CLASS is post-compose (see INITIALIZE-OBJECT).
-   → (values TYPED RAW); TAGS is the tag registry (src/tags.lisp)."))
+   → (values TYPED RAW); TAGS is the tag registry (src/tags.lisp).
+   ORDERED true → mappings are FSET:REPLAY-MAPs in document key order."))
 
 (defun null-p (object)
   (json-protocol:null-p object))
@@ -61,12 +62,12 @@
     ((functionp class) (funcall class table))
     ((and (symbolp class) (fboundp class) (not (find-class class nil)))
      (funcall class table))
-    ((not (hash-table-p table))
+    ((not (%map-p table))
      (error 'yaml-parse-error
             :message "object-class requires a mapping at the document root"))
     (t
      (apply #'make-instance class
-            (loop for k being the hash-keys of table using (hash-value v)
+            (loop for (k . v) in (%map-entries table nil)
                   collect (intern (string-upcase (if (stringp k)
                                                      k
                                                      (princ-to-string k)))
@@ -85,8 +86,13 @@
              :message (format nil "YAML parse failed: ~A" e)))))
 
 (defmethod backend-decode ((backend native-yaml-backend) source
-                           &key all object-class (tags *yaml-tags*))
+                           &key all object-class (tags *yaml-tags*)
+                             (ordered *decode-ordered*))
   (declare (ignore backend))
+  (let ((*key-order* (and ordered (make-hash-table :test #'eq))))
+    (%backend-decode source all object-class tags)))
+
+(defun %backend-decode (source all object-class tags)
   (multiple-value-bind (value tagged-p)
       (handler-case
           (parse-yaml (%source-string source) :all all)
@@ -150,28 +156,32 @@
     (error 'yaml-encode-error :message "*yaml-backend* is unbound — load yaml-protocol"))
   (backend-encode *yaml-backend* value :stream stream :style style :tags tags))
 
-(defun decode (source &key object-class (tags *yaml-tags*))
+(defun decode (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
   "Decode the first YAML 1.2 document. Valid JSON is valid YAML.
    Empty / comment-only stream → :null.
    OBJECT-CLASS is optional post-compose initialization (see INITIALIZE-OBJECT).
    → (values TYPED RAW). TYPED keeps non-core tags (YAML-TAGGED, or the
    object a decode handler in TAGS builds); RAW is the tag-free JSON graph,
-   EQ to TYPED when the document has no such tag."
+   EQ to TYPED when the document has no such tag.
+   ORDERED true → mappings are FSET:REPLAY-MAPs in document key order
+   (encode writes them in that order)."
   (unless *yaml-backend*
     (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-decode *yaml-backend* source :object-class object-class :tags tags))
+  (backend-decode *yaml-backend* source :object-class object-class :tags tags
+                                        :ordered ordered))
 
-(defun decode-all (source &key object-class (tags *yaml-tags*))
+(defun decode-all (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
   "Decode every YAML document in SOURCE → (values TYPED-VECTOR RAW-VECTOR)."
   (unless *yaml-backend*
     (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-decode *yaml-backend* source :all t :object-class object-class :tags tags))
+  (backend-decode *yaml-backend* source :all t :object-class object-class :tags tags
+                                        :ordered ordered))
 
 (defun encode-to-octets (value &key (style *default-yaml-style*) (tags *yaml-tags*))
   (encoding-protocol:encode (encode value :style style :tags tags)))
 
-(defun decode-octets (octets &key object-class (tags *yaml-tags*))
-  (decode octets :object-class object-class :tags tags))
+(defun decode-octets (octets &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
+  (decode octets :object-class object-class :tags tags :ordered ordered))
 
 (eval-when (:load-toplevel :execute)
   (use-yaml-backend))

@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.5.0** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.6.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -111,6 +111,23 @@ Handlers live in a `yaml-tag-registry`: `*yaml-tags*` by default, or `:tags` per
 (let ((n (yaml-protocol:decode "&a !Node {name: n, self: *a}")))
   (eq n (node-self n)))          ; => T
 ```
+
+## Key order
+
+Mappings decode to `equal` hash-tables, and `encode` writes hash-table keys sorted. Pass `:ordered t` (or bind `*decode-ordered*`) to get [FSet](https://github.com/slburson/fset) `replay-map`s instead: they keep the document's key order, and `encode` (block and `:json`) writes them in that order. 0.6.0 (#21).
+
+```lisp
+(let ((v (yaml-protocol:decode (format nil "zeta: 1~%alpha: 2~%") :ordered t)))
+  (values (fset:lookup v "alpha")   ; => 2
+          (yaml-protocol:encode v)))  ; => "zeta: 1
+                                      ;     alpha: 2
+                                      ;     "
+```
+
+- `decode`, `decode-all`, `decode-octets`, `compose-events` take `:ordered`. The raw graph and tag-handler content are replay-maps too.
+- A repeated key keeps its first place; `<<` merged keys come in the source mapping's order.
+- Aliases stay `eq`. A mapping that contains itself only through mappings (`&a {self: *a}`) can't be an immutable map: that is a `yaml-parse-error`; `continue` keeps a hash-table at the back reference. Cycles through a sequence or a tag work.
+- Cost: decode about 16% slower (0.24 → 0.28 ms on 265 lines, 91 → 106 ms on 2.6 MB); encode the same. The default path is unchanged.
 
 ## Conformance
 
