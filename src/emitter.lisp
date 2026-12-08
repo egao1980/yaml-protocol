@@ -49,6 +49,10 @@
         ((and (vectorp value) (not (stringp value)))
          (loop for i from 0 below (length value)
                do (%walk-count (aref value i) counts)))
+        ((%cycle-safe-alist-p value)
+         ;; Emitted as a mapping: the values are the nodes, not the pairs.
+         (dolist (pair value)
+           (%walk-count (cdr pair) counts)))
         ((consp value)
          (let ((seen (make-hash-table :test #'eq)))
            (loop for cell = value then (cdr cell)
@@ -317,8 +321,16 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
                     (%indent stream indent))
                   (write-string "- " stream)
                   (emit-block (aref value i) stream (+ indent 2) :first t))))
-    ((and (consp value) (not (%anchor-id value)) (%cycle-safe-alist-p value))
-     (emit-block (%alist-to-ht value) stream indent :first first))
+    ((and (consp value) (%cycle-safe-alist-p value))
+     ;; A shared alist is still a mapping (#9): the fresh table takes over
+     ;; its anchor, and the alist counts as emitted so later references
+     ;; (including ones inside its own values) become aliases.
+     (let ((ht (%alist-to-ht value))
+           (id (%anchor-id value)))
+       (when id
+         (setf (gethash ht (emit-ctx-ids *emit-ctx*)) id)
+         (%mark-emitted value))
+       (emit-block ht stream indent :first first)))
     ((consp value)
      (%write-anchor value stream indent)
      (let ((seen (make-hash-table :test #'eq))
