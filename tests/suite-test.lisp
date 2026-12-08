@@ -195,8 +195,9 @@
                                       (lambda (c)
                                         (member c '(#\Space #\Tab #\Newline #\Return)))
                                       js))))
+                  ;; in.json has no tags: compare the RAW value (#17).
                   (ok (%lisp= (%read-json (%slurp in-json-path))
-                              (decode in-yaml))
+                              (nth-value 1 (decode in-yaml)))
                       (format nil "~A json" id))))))))))
 
 ;;; Encoder conformance: every valid case with a non-empty in.json.
@@ -246,9 +247,13 @@ listed here.")
                               (encode value :style :json))))
                  (ok (%one-final-newline-p block)
                      (format nil "~A :block final newline: ~S" id block))
-                 (ok (%lisp= expected (decode block))
-                     (format nil "~A :block round-trip~%~A" id block))
-                 (ok (%lisp= expected (decode json))
+                 ;; #17: tags survive :block; RAW still equals in.json.
+                 (multiple-value-bind (typed raw) (decode block)
+                   (ok (%lisp= value typed)
+                       (format nil "~A :block keeps tags~%~A" id block))
+                   (ok (%lisp= expected raw)
+                       (format nil "~A :block round-trip~%~A" id block)))
+                 (ok (%lisp= expected (nth-value 1 (decode json)))
                      (format nil "~A :json round-trip~%~A" id json)))))))))
     (ok (plusp ran) (format nil "~D cases encoded, ~D skipped" ran skipped))
     (ok (= skipped (length *encode-skips*))
