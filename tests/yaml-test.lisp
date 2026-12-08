@@ -483,3 +483,16 @@ same single."
            (round (decode text)))
       (ok (hash-table-p round) text)
       (ok (eq round (gethash "self" round)) text))))
+
+(deftest yaml-tag-percent-escapes-are-utf-8
+  "Tag %XX escapes decode as UTF-8 (yaml-protocol#6)."
+  (let ((ev (parse-events (format nil "--- !e%C3%A9 x~%"))))
+    (ok (find "!eé" (loop for i from 0 below (yaml-events-count ev)
+                          collect (event-tag ev i))
+              :test #'equal)))
+  (let ((ev (parse-events (format nil "%TAG !e! tag:example.com,2000:~%--- !e!caf%C3%A9 x~%"))))
+    (ok (find "tag:example.com,2000:café"
+              (loop for i from 0 below (yaml-events-count ev)
+                    collect (event-tag ev i))
+              :test #'equal)))
+  (ok (signals (parse-events (format nil "--- !e%C3 x~%")) 'yaml-parse-error)))
