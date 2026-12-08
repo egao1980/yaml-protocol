@@ -316,10 +316,10 @@
   "YAML merge key <<. Existing keys win."
   (cond
     ((hash-table-p src)
-     (maphash (lambda (k v)
-                (unless (nth-value 1 (gethash k dest))
-                  (setf (gethash k dest) v)))
-              src))
+     (dolist (k (%ordered-keys src))
+       (unless (nth-value 1 (gethash k dest))
+         (%note-new-key dest k)
+         (setf (gethash k dest) (gethash k src)))))
     ((and (vectorp src) (not (stringp src)))
      (loop for i from (1- (length src)) downto 0
            do (merge-mapping dest (aref src i))))
@@ -339,7 +339,9 @@
 A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
   (if (eq key +merge-key+)
       (merge-mapping ht val)
-      (setf (gethash (stringify-key key) ht) val)))
+      (let ((k (stringify-key key)))
+        (%note-new-key ht k)
+        (setf (gethash k ht) val))))
 
 (defun %resolve-scalar-raw (raw tag style)
   (let ((raw (or raw "")))
@@ -484,11 +486,16 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
         (progn (%c-next c) +merge-key+)
         (%compose-node c))))
 
-(defun compose-events (events &key all (tags *yaml-tags*))
+(defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*))
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
    Aliases are EQ to the anchored object. Collections are registered
    before they are filled so cycles work. ALL true → vector of documents.
-   → (values TYPED RAW), as DECODE (TAGS: the tag registry)."
+   → (values TYPED RAW), as DECODE (TAGS: the tag registry, ORDERED:
+   FSET:REPLAY-MAPs in key order)."
+  (let ((*key-order* (and ordered (make-hash-table :test #'eq))))
+    (%compose-events events all tags)))
+
+(defun %compose-events (events all tags)
   (multiple-value-bind (stream n packed-p)
       (cond
         ((yaml-events-p events)
@@ -526,7 +533,7 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
 the first document (:null when there is none)."
   (let ((pairs (mapcar (lambda (doc)
                          (multiple-value-list (finish-tags doc tagged-p registry)))
-                       docs)))
+                       (ordered-documents docs))))
     (if all
         (values (map 'vector #'first pairs) (map 'vector #'second pairs))
         (if pairs
