@@ -456,3 +456,30 @@ same single."
                  (let ((out (serdes-protocol:make-output-stream o :format :yaml)))
                    (serdes-protocol:stream-encode-value out 1)
                    (serdes-protocol:stream-encode-value out (decode "{a: 2}")))))))
+
+(deftest shared-alist-encodes-as-mapping
+  "yaml-protocol#9: a shared (EQ) alist is a mapping with an anchor, the
+   same shape as an unshared one; a later reference is an alias."
+  (let* ((al (list (cons "x" 1) (cons "y" 2)))
+         (h (make-hash-table :test #'equal)))
+    (setf (gethash "a" h) al (gethash "b" h) al)
+    (let ((text (encode h)))
+      (ok (string= (format nil "a: &id1~%  x: 1~%  y: 2~%b: *id1")
+                   (string-right-trim '(#\Newline) text))
+          text)
+      (let ((round (decode text)))
+        (ok (hash-table-p (gethash "a" round)))
+        (ok (eq (gethash "a" round) (gethash "b" round)))
+        (ok (eql 2 (gethash "y" (gethash "b" round)))))))
+  ;; In a sequence, and an alist that refers to itself through a value.
+  (let* ((al (list (cons :k "v")))
+         (text (encode (vector al al))))
+    (ok (string= (format nil "- &id1~%  k: v~%- *id1")
+                 (string-right-trim '(#\Newline) text))
+        text))
+  (let* ((al (list (cons "name" "n") (cons "self" nil))))
+    (setf (cdr (second al)) al)
+    (let* ((text (encode al))
+           (round (decode text)))
+      (ok (hash-table-p round) text)
+      (ok (eq round (gethash "self" round)) text))))
