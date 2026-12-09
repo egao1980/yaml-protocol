@@ -1,7 +1,7 @@
 (defsystem "yaml-protocol"
   :version "0.7.0"
   :description "CLOS YAML 1.2 event parser/composer; extends json-protocol (JSON ⊂ YAML); implements serdes-protocol :yaml"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "encoding-protocol" "0.3.0") "json-protocol" "serdes-protocol" "float-features")
   ;; Own GHCR repo. Without this, discover can put json-backend-jzon first and
