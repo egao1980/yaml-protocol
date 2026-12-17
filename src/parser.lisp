@@ -42,38 +42,6 @@
               :buf (make-array 256 :element-type 'character
                                :adjustable t :fill-pointer 0)
               :tag-handles (make-hash-table :test #'equal))))
-(defvar *ys-cache* nil)
-
-(defun reset-ys (ys text)
-  (let ((text (%simple-text text)))
-    (setf (ys-text ys) text
-          (ys-pos ys) 0
-          (ys-col ys) 0
-          (ys-len ys) (length text)
-          (ys-parent-indent ys) -1
-          (ys-live ys) nil
-          (fill-pointer (ys-events ys)) 0
-          (fill-pointer (ys-buf ys)) 0)
-    (reset-tag-handles ys)
-    ys))
-
-(defun acquire-ys (text)
-  (let ((ys *ys-cache*))
-    (if ys
-        (progn
-          (setf *ys-cache* nil)
-          (reset-ys ys text))
-        (make-ys text))))
-
-(defun release-ys (ys)
-  (setf (ys-text ys) ""
-        (ys-len ys) 0
-        (ys-live ys) nil
-        (fill-pointer (ys-events ys)) 0
-        (fill-pointer (ys-buf ys)) 0)
-  (setf *ys-cache* ys)
-  nil)
-
 (defun take-events (ys)
   "Return packed YAML-EVENTS. Copy used slots so YS can reuse the buffer."
   (let* ((evs (ys-events ys))
@@ -1041,7 +1009,7 @@
            (ignore-errors (ns-anchor-name ys)))
           ((eql (ys-peek ys) #\[)
            (let ((start (ys-pos ys)))
-             (handler-case (c-flow-sequence ys)
+             (handler-case (with-nesting (c-flow-sequence ys))
                (yaml-parse-error ()
                  (return-from ns-s-block-map-implicit-key-p nil)))
              (when (loop for i from start below (ys-pos ys)
@@ -1049,7 +1017,7 @@
                (return-from ns-s-block-map-implicit-key-p nil))))
           ((eql (ys-peek ys) #\{)
            (let ((start (ys-pos ys)))
-             (handler-case (c-flow-mapping ys)
+             (handler-case (with-nesting (c-flow-mapping ys))
                (yaml-parse-error ()
                  (return-from ns-s-block-map-implicit-key-p nil)))
              (when (loop for i from start below (ys-pos ys)
@@ -1466,7 +1434,7 @@
                           (or (not doc-same-line)))))
     (when (eql (ys-peek ys) #\*)
       (when (and (not flow) allow-block (ns-s-block-map-implicit-key-p ys))
-        (l+block-mapping ys)
+        (with-nesting (l+block-mapping ys))
         (return-from s-l+block-node))
       (c-ns-alias-node ys)
       (return-from s-l+block-node))
@@ -1490,11 +1458,12 @@
                                             (ns-s-block-map-implicit-key-p ys)))))
           (fail-parse ys "expected s-separate after properties"))
         (flet ((collection (parse-fn)
-                 (if (and (not broke) (or anchor tag))
-                     (progn
-                       (ys-goto ys saved saved-col)
-                       (funcall parse-fn ys))
-                     (funcall parse-fn ys :anchor anchor :tag tag)))
+                 (with-nesting
+                   (if (and (not broke) (or anchor tag))
+                       (progn
+                         (ys-goto ys saved saved-col)
+                         (funcall parse-fn ys))
+                       (funcall parse-fn ys :anchor anchor :tag tag))))
                (block-coll-ok ()
                  (and (not flow)
                       (not (eq key :implicit))
@@ -1521,9 +1490,10 @@
             ((or (eql c #\{) (eql c #\[))
              (if (and (block-coll-ok) (ns-s-block-map-implicit-key-p ys))
                  (collection #'l+block-mapping)
-                 (if (eql c #\{)
-                     (c-flow-mapping ys :anchor anchor :tag tag :indent (flow-n))
-                     (c-flow-sequence ys :anchor anchor :tag tag :indent (flow-n)))))
+                 (with-nesting
+                   (if (eql c #\{)
+                       (c-flow-mapping ys :anchor anchor :tag tag :indent (flow-n))
+                       (c-flow-sequence ys :anchor anchor :tag tag :indent (flow-n))))))
             ((or (eql c #\|) (eql c #\>))
              (multiple-value-bind (text style)
                  (l+block-scalar ys :indent indent)
@@ -1789,54 +1759,54 @@
   (declare (type simple-string text) (type fixnum i))
   (let ((n (length text))
         (start i))
-    (when (and (< i n) (char= (schar text i) #\-))
-      (incf i))
-    (when (>= i n)
-      (return-from %json-number (values nil nil)))
-    (let ((c (schar text i)))
-      (cond
-        ((char= c #\0) (incf i))
-        ((char<= #\1 c #\9)
-         (loop do (incf i)
-               while (and (< i n) (digit-char-p (schar text i)))))
-        (t (return-from %json-number (values nil nil)))))
-    (let ((realp nil))
-      (when (and (< i n) (char= (schar text i) #\.))
-        (incf i)
-        (unless (and (< i n) (digit-char-p (schar text i)))
-          (return-from %json-number (values nil nil)))
-        (setf realp t)
-        (loop do (incf i)
-              while (and (< i n) (digit-char-p (schar text i)))))
-      (when (and (< i n) (or (char= (schar text i) #\e) (char= (schar text i) #\E)))
-        (incf i)
-        (when (and (< i n) (or (char= (schar text i) #\+) (char= (schar text i) #\-)))
-          (incf i))
-        (unless (and (< i n) (digit-char-p (schar text i)))
-          (return-from %json-number (values nil nil)))
-        (setf realp t)
-        (loop do (incf i)
-              while (and (< i n) (digit-char-p (schar text i)))))
-      (values (if realp
-                  (let ((*read-default-float-format* 'double-float)
-                        (*read-eval* nil))
-                    (or (ignore-errors
-                          (let ((v (read-from-string text t nil :start start :end i)))
-                            (and (numberp v) (float v 1.0d0))))
-                        (return-from %json-number (values nil nil))))
-                  (parse-integer text :start start :end i))
-              i))))
+    (flet ((digit-at-p (i)
+             ;; ASCII only: DIGIT-CHAR-P takes other scripts' digits, which
+             ;; the reader then interned as symbols (yaml-protocol#26).
+             (and (< i n) (char<= #\0 (schar text i) #\9))))
+      (when (and (< i n) (char= (schar text i) #\-))
+        (incf i))
+      (when (>= i n)
+        (return-from %json-number (values nil nil)))
+      (let ((c (schar text i)))
+        (cond
+          ((char= c #\0) (incf i))
+          ((char<= #\1 c #\9)
+           (loop do (incf i)
+                 while (digit-at-p i)))
+          (t (return-from %json-number (values nil nil)))))
+      (let ((realp nil))
+        (when (and (< i n) (char= (schar text i) #\.))
+          (incf i)
+          (unless (digit-at-p i)
+            (return-from %json-number (values nil nil)))
+          (setf realp t)
+          (loop do (incf i)
+                while (digit-at-p i)))
+        (when (and (< i n) (or (char= (schar text i) #\e) (char= (schar text i) #\E)))
+          (incf i)
+          (when (and (< i n) (or (char= (schar text i) #\+) (char= (schar text i) #\-)))
+            (incf i))
+          (unless (digit-at-p i)
+            (return-from %json-number (values nil nil)))
+          (setf realp t)
+          (loop do (incf i)
+                while (digit-at-p i)))
+        (values (if realp
+                    (or (%read-decimal-float text start i)
+                        (return-from %json-number (values nil nil)))
+                    (parse-integer text :start start :end i))
+                i)))))
 
-(defun %json-value (text i)
-  (declare (type simple-string text) (type fixnum i))
+(defun %json-value (text i depth)
+  (declare (type simple-string text) (type fixnum i depth))
   (setf i (%json-ws text i))
   (when (>= i (length text))
     (return-from %json-value (values nil nil)))
   (let ((c (schar text i)))
     (cond
       ((char= c #\") (%json-string text i))
-      ((char= c #\{) (%json-object text i))
-      ((char= c #\[) (%json-array text i))
+      ((char= c #\{) (%json-object text i depth))
+      ((char= c #\[) (%json-array text i depth))
       ((char= c #\t)
        (if (and (<= (+ i 4) (length text))
                 (string= text "true" :start1 i :end1 (+ i 4)))
@@ -1856,8 +1826,11 @@
        (%json-number text i))
       (t (values nil nil)))))
 
-(defun %json-object (text i)
-  (declare (type simple-string text) (type fixnum i))
+(defun %json-object (text i depth)
+  (declare (type simple-string text) (type fixnum i depth))
+  ;; Too deep: fall back, so the YAML parser signals the limit error (#28).
+  (when (and *yaml-max-depth* (> depth *yaml-max-depth*))
+    (return-from %json-object (values nil nil)))
   (incf i)
   (setf i (%json-ws text i))
   (let ((n (length text))
@@ -1872,7 +1845,7 @@
           (return-from %json-object (values nil nil)))
         (incf i)
         (setf i (%json-ws text i))
-        (multiple-value-bind (v j2) (%json-value text i)
+        (multiple-value-bind (v j2) (%json-value text i (1+ depth))
           (unless j2 (return-from %json-object (values nil nil)))
           (setf (gethash k ht) v
                 i (%json-ws text j2))))
@@ -1886,8 +1859,11 @@
            (return-from %json-object (values nil nil))))
         (t (return-from %json-object (values nil nil)))))))
 
-(defun %json-array (text i)
-  (declare (type simple-string text) (type fixnum i))
+(defun %json-array (text i depth)
+  (declare (type simple-string text) (type fixnum i depth))
+  ;; Too deep: fall back, so the YAML parser signals the limit error (#28).
+  (when (and *yaml-max-depth* (> depth *yaml-max-depth*))
+    (return-from %json-array (values nil nil)))
   (incf i)
   (setf i (%json-ws text i))
   (let ((n (length text))
@@ -1895,7 +1871,7 @@
     (when (and (< i n) (char= (schar text i) #\]))
       (return-from %json-array (values items (1+ i))))
     (loop
-      (multiple-value-bind (v j) (%json-value text i)
+      (multiple-value-bind (v j) (%json-value text i (1+ depth))
         (unless j (return-from %json-array (values nil nil)))
         (vector-push-extend v items)
         (setf i (%json-ws text j)))
@@ -1921,7 +1897,7 @@
     (setf i (%json-ws text i))
     (when (>= i n)
       (return-from try-json-fast-path (values nil nil)))
-    (multiple-value-bind (val j) (%json-value text i)
+    (multiple-value-bind (val j) (%json-value text i 1)
       (unless j
         (return-from try-json-fast-path (values nil nil)))
       (setf j (%json-ws text j))
@@ -1930,32 +1906,28 @@
           (values nil nil)))))
 
 (defun parse-events-from-string (text)
-  (let ((ys (acquire-ys (or text ""))))
-    (unwind-protect
-         (progn
-           (c-byte-order-mark ys)
-           (reset-tag-handles ys)
-           (emit ys :stream-start)
-           (l-yaml-stream ys)
-           (emit ys :stream-end)
-           (take-events ys))
-      (release-ys ys))))
+  ;; A fresh YS per call: a shared cache let threads parse each other's
+  ;; text (yaml-protocol#25).
+  (let ((ys (make-ys (or text ""))))
+    (c-byte-order-mark ys)
+    (reset-tag-handles ys)
+    (emit ys :stream-start)
+    (l-yaml-stream ys)
+    (emit ys :stream-end)
+    (take-events ys)))
 
 (defun parse-yaml-live (text &key all)
-  (let ((ys (acquire-ys (or text "")))
+  (let ((ys (make-ys (or text "")))
         ;; Fixed small start size per collection; a length-based hint
         ;; preallocated every map / seq and exhausted the heap (#15).
         (live (make-live-composer)))
-    (unwind-protect
-         (progn
-           (setf (ys-live ys) live)
-           (c-byte-order-mark ys)
-           (reset-tag-handles ys)
-           (emit ys :stream-start)
-           (l-yaml-stream ys)
-           (emit ys :stream-end)
-           (live-result live :all all))
-      (release-ys ys))))
+    (setf (ys-live ys) live)
+    (c-byte-order-mark ys)
+    (reset-tag-handles ys)
+    (emit ys :stream-start)
+    (l-yaml-stream ys)
+    (emit ys :stream-end)
+    (live-result live :all all)))
 
 (defun parse-yaml (text &key all)
   (let ((text (or text "")))

@@ -499,3 +499,102 @@ same single."
                     collect (event-tag ev i))
               :test #'equal)))
   (ok (signals (parse-events (format nil "--- !e%C3 x~%")) 'yaml-parse-error)))
+
+(defun %deep (n open &optional (close "") (leaf ""))
+  (with-output-to-string (o)
+    (dotimes (i n) (write-string open o))
+    (write-string leaf o)
+    (dotimes (i n) (write-string close o))))
+
+(deftest concurrent-decode-is-thread-safe
+  "Threads decoding at once each get their own parser state (yaml-protocol#25)."
+  (let* ((docs (loop for k below 8
+                     collect (with-output-to-string (o)
+                               (dotimes (i 40)
+                                 (format o "k~D_~D: [~D, ~D, {a: v~D}]~%" k i i k i)))))
+         (expected (mapcar #'decode docs))
+         (threads (loop for doc in docs
+                        for want in expected
+                        collect (let ((doc doc) (want want))
+                                  (concurrency-protocol:make-thread
+                                   (lambda ()
+                                     (let ((bad 0))
+                                       (dotimes (n 300 bad)
+                                         (handler-case
+                                             (unless (%lisp= (decode doc) want)
+                                               (incf bad))
+                                           (error () (incf bad)))))))))))
+    (ok (equal (make-list 8 :initial-element 0)
+               (mapcar #'concurrency-protocol:join-thread threads)))))
+
+(deftest plain-floats-skip-the-lisp-reader
+  "Float-like plain scalars never intern symbols and ignore *READ-BASE*
+   (yaml-protocol#26)."
+  (let ((pkg (make-package (symbol-name (gensym "YAML-INTERN-PROBE")) :use '())))
+    (unwind-protect
+         (let ((*package* pkg))
+           (let ((ht (decode (format nil "v: 1.2.3~%ip: 10.0.0.1~%e: 1.5e~%s: 1e5.5"))))
+             (ok (equal "1.2.3" (gethash "v" ht)))
+             (ok (equal "10.0.0.1" (gethash "ip" ht)))
+             (ok (equal "1.5e" (gethash "e" ht)))
+             (ok (equal "1e5.5" (gethash "s" ht))))
+           (ok (equal "1.2.3" (decode "\"1.2.3\"")))
+           (ok (null (find-symbol "1.2.3" pkg)))
+           (ok (null (find-symbol "10.0.0.1" pkg)))
+           (ok (null (find-symbol "1.5E" pkg)))
+           (ok (null (find-symbol "1E5.5" pkg)))
+           (let ((digit (string (code-char #x0663)))) ; ARABIC-INDIC DIGIT THREE
+             (decode (format nil "[1.~A]" digit))
+             (decode (format nil "x: 1.~A" digit))
+             (ok (null (find-symbol (format nil "1.~A" digit) pkg)))))
+      (delete-package pkg)))
+  (let ((*read-base* 16))
+    (ok (eql 100000d0 (gethash "x" (decode "x: 1e5"))))
+    (ok (equalp #(100000d0 1.5d0) (decode "[1e5, 1.5]")))
+    (ok (eql 0.5d0 (decode ".5")))
+    (ok (eql 1d0 (decode "1.")))
+    (ok (eql -1.5d-3 (decode "-1.5e-3")))
+    (ok (eql 1d3 (decode "+1.E3"))))
+  (ok (stringp (decode "1e999999999999"))))
+
+(deftest loading-does-not-select-yaml-for-serdes
+  "Loading registers :yaml but keeps the default serdes format (yaml-protocol#27)."
+  (ok (eq :json serdes-protocol:*serdes-format*))
+  (ok (not (typep serdes-protocol:*serdes-backend* 'yaml-serdes-backend)))
+  (ok (typep (serdes-protocol:find-backend :yaml) 'yaml-serdes-backend))
+  (let ((serdes-protocol:*serdes-format* serdes-protocol:*serdes-format*)
+        (serdes-protocol:*serdes-backend* serdes-protocol:*serdes-backend*))
+    (use-yaml-serdes-backend)
+    (ok (eq :yaml serdes-protocol:*serdes-format*))))
+
+(deftest nesting-limit
+  "Deep input signals YAML-PARSE-LIMIT-ERROR, not stack exhaustion
+   (yaml-protocol#28)."
+  (ok (= 1000 *yaml-max-depth*))
+  (flet ((limited (text)
+           (handler-case (progn (decode text) :no-error)
+             (yaml-parse-limit-error (e)
+               (and (typep e 'yaml-parse-error)
+                    (typep e 'json:json-parse-limit-error)
+                    (eq :max-depth (json:json-limit-error-limit e))
+                    (eql *yaml-max-depth* (json:json-limit-error-value e))))
+             (error (e) (type-of e))
+             (storage-condition (e) (type-of e)))))
+    (ok (eq t (limited (make-string 200000 :initial-element #\[))))
+    (ok (eq t (limited (%deep 100000 "- " "" "a"))))
+    (ok (eq t (limited (%deep 100000 "{a: " "}" "1"))))
+    (ok (eq t (limited (%deep 50000 "? " "" "a"))))
+    (ok (eq t (limited (%deep 1001 "[" "]"))))
+    (ok (eq t (limited (%deep 1001 "{\"a\":" "}" "1"))))
+    (ok (= 1000 (loop for v = (decode (%deep 1000 "[" "]")) then (aref v 0)
+                      for n from 1
+                      when (zerop (length v)) return n)))
+    (let ((*yaml-max-depth* 3))
+      (ok (eq t (limited "a: [{b: [1]}]")))
+      (ok (eq t (limited "[[[[1]]]]")))
+      (ok (eq :no-error (limited "a: [{b: 1}]")))
+      (ok (eq :no-error (limited "[[[1]]]"))))
+    (let ((events (let ((*yaml-max-depth* nil)) (parse-events (%deep 50 "[" "]")))))
+      (ok (vectorp (compose-events events)))
+      (let ((*yaml-max-depth* 10))
+        (ok (signals (compose-events events) 'yaml-parse-limit-error))))))

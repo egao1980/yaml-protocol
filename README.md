@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.7.0** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.8.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -20,6 +20,10 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 ```
 
 YAML 1.2 Core scalars (`NO` is a string, not boolean).
+
+Loading registers the serdes format `:yaml`; it does not change `serdes-protocol:*serdes-format*`. Call `(yaml-protocol:use-yaml-serdes-backend)` to make YAML the image default (since 0.8.0, #27).
+
+`decode`, `decode-all`, `parse-events` and `compose-events` refuse collections nested deeper than `*yaml-max-depth*` (default 1000, `nil` = no limit) with `yaml-parse-limit-error`, a `yaml-parse-error` and a `json-protocol:json-parse-limit-error` (limit `:max-depth`). Plain scalars never go through the Lisp reader unless they match the Core float pattern, so outside text interns no symbols and `*read-base*` does not change numbers. Concurrent calls in different threads are safe (0.8.0, #25 #26 #28).
 
 ## Events
 

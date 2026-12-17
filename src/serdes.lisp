@@ -76,13 +76,18 @@
       (write-char #\Newline out))
     value))
 
+(defun register-yaml-serdes-backend ()
+  "Register the YAML serdes backend for :yaml. Returns the backend."
+  (serdes-protocol:register-format :yaml (make-yaml-serdes-backend)))
+
 (defun use-yaml-serdes-backend ()
   "Register and select the YAML serdes backend. Returns the backend."
-  (let ((backend (make-yaml-serdes-backend)))
-    (serdes-protocol:register-format :yaml backend)
+  (let ((backend (register-yaml-serdes-backend)))
     (setf serdes-protocol:*serdes-format* :yaml
           serdes-protocol:*serdes-backend* backend)
     backend))
 
+;; Register only: selecting :yaml as the image default is the caller's
+;; choice (use-yaml-serdes-backend), yaml-protocol#27.
 (eval-when (:load-toplevel :execute)
-  (use-yaml-serdes-backend))
+  (register-yaml-serdes-backend))
