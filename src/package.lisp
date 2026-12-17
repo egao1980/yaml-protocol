@@ -71,6 +71,8 @@
 
            #:yaml-serdes-backend
            #:make-yaml-serdes-backend
-           #:use-yaml-serdes-backend))
+           #:use-yaml-serdes-backend
+           #:yaml-parse-limit-error
+           #:*yaml-max-depth*))
 
 (in-package #:yaml-protocol)

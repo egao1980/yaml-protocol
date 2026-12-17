@@ -145,6 +145,52 @@
        0)
       (t nil))))
 
+(defun %core-float-syntax-p (s)
+  "S is a Core schema float with a `.' or an exponent:
+   [-+]? ( \\.[0-9]+ | [0-9]+ ( \\.[0-9]* )? ) ( [eE] [-+]? [0-9]+ )?"
+  (declare (type string s) (optimize (speed 3) (safety 1)))
+  (let ((n (length s))
+        (i 0)
+        (digits 0)
+        (dot nil)
+        (exp nil))
+    (declare (type fixnum n i digits))
+    (flet ((sign ()
+             (when (and (< i n) (member (char s i) '(#\+ #\-)))
+               (incf i)))
+           (digits ()
+             (let ((start i))
+               (loop while (and (< i n) (char<= #\0 (char s i) #\9))
+                     do (incf i))
+               (- i start))))
+      (sign)
+      (incf digits (digits))
+      (when (and (< i n) (char= (char s i) #\.))
+        (incf i)
+        (setf dot t)
+        (incf digits (digits)))
+      (when (zerop digits)
+        (return-from %core-float-syntax-p nil))
+      (when (and (< i n) (char-equal (char s i) #\e))
+        (incf i)
+        (setf exp t)
+        (sign)
+        (when (zerop (digits))
+          (return-from %core-float-syntax-p nil)))
+      (and (= i n) (or dot exp)))))
+
+(defun %read-decimal-float (s &optional (start 0) (end (length s)))
+  "S from START to END, already checked to be decimal float syntax, as a
+   DOUBLE-FLOAT, or NIL (overflow). Standard reader syntax, base 10: the
+   caller's *READ-BASE*, readtable and package play no part (yaml-protocol#26)."
+  (with-standard-io-syntax
+      (let ((*read-default-float-format* 'double-float)
+            (*read-eval* nil))
+        (handler-case
+            (let ((v (read-from-string s t nil :start start :end end)))
+              (and (realp v) (float v 1.0d0)))
+          (error () nil)))))
+
 (defun %core-float (s)
   (declare (type string s) (optimize (speed 3) (safety 1)))
   (let ((n (length s)))
@@ -166,22 +212,10 @@
         ((ninf-p s) float-features:double-float-negative-infinity)
         ((nan-p s) float-features:double-float-nan)
         (t
-         (let ((dot-or-exp nil)
-               (ok t))
-           (loop for i from 0 below n
-                 for c = (char s i)
-                 do (cond
-                      ((or (char= c #\.) (char= c #\e) (char= c #\E))
-                       (setf dot-or-exp t))
-                      ((or (char<= #\0 c #\9)
-                           (char= c #\+) (char= c #\-)))
-                      (t (setf ok nil))))
-           (when (and ok dot-or-exp)
-             (let* ((*read-default-float-format* 'double-float)
-                    (*read-eval* nil))
-               (ignore-errors
-                 (let ((v (read-from-string s)))
-                   (and (numberp v) (float v 1.0d0))))))))))))
+         ;; Only Core float syntax reaches the reader: other text such as
+         ;; `1.2.3' was read as a symbol and interned (yaml-protocol#26).
+         (when (%core-float-syntax-p s)
+           (%read-decimal-float s)))))))
 
 (defun resolve-plain (s)
   "YAML 1.2 Core schema on a plain scalar (not 1.1 — NO is a string)."
@@ -458,17 +492,19 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
                                                    (%c-style c i)))
                           (%resolve-scalar-raw (%c-value c i) tag (%c-style c i))))))
       (:sequence-start
-       (let ((items (make-array 0 :adjustable t :fill-pointer 0)))
-         (prog1 (%c-bind c i (%c-tag-node c i items))
-           (loop until (eq (%c-peek c) :sequence-end)
-                 do (vector-push-extend (%compose-node c) items))
-           (%c-expect c :sequence-end))))
+       (with-nesting
+         (let ((items (make-array 0 :adjustable t :fill-pointer 0)))
+           (prog1 (%c-bind c i (%c-tag-node c i items))
+             (loop until (eq (%c-peek c) :sequence-end)
+                   do (vector-push-extend (%compose-node c) items))
+             (%c-expect c :sequence-end)))))
       (:mapping-start
-       (let ((ht (make-hash-table :test #'equal)))
-         (prog1 (%c-bind c i (%c-tag-node c i ht))
-           (loop until (eq (%c-peek c) :mapping-end)
-                 do (assign-map-entry ht (%compose-key c) (%compose-node c)))
-           (%c-expect c :mapping-end)))))))
+       (with-nesting
+         (let ((ht (make-hash-table :test #'equal)))
+           (prog1 (%c-bind c i (%c-tag-node c i ht))
+             (loop until (eq (%c-peek c) :mapping-end)
+                   do (assign-map-entry ht (%compose-key c) (%compose-node c)))
+             (%c-expect c :mapping-end))))))))
 
 (defun %c-tag-node (c i container)
   "CONTAINER, or a YAML-TAGGED around it when event I has a kept tag."
