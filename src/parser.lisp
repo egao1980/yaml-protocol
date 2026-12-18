@@ -724,8 +724,8 @@
   (or (null c)
       (and flow (c-flow-indicator-p c))))
 
-(defun colon-ends-plain-p (ys flow)
-  (let ((n (ys-peek ys 1)))
+(defun colon-ends-plain-p (ys flow &optional (offset 0))
+  (let ((n (ys-peek ys (1+ offset))))
     (or (null n) (s-white-p n) (b-break-p n)
         (and flow (c-flow-indicator-p n)))))
 
@@ -1044,51 +1044,36 @@
         :value (or value "")))
 
 (defun ns-flow-pair-p (ys)
-  "[150] ns-flow-pair lookahead. [149] adjacent `:` after a JSON key (9MMW)."
-  (let ((saved (ys-pos ys))
-        (saved-col (ys-col ys))
-        (depth 0)
-        (after-json nil))
-    (unwind-protect
-         (progn
-           (s-l-comments ys)
-           (when (c-mapping-key-p ys t)
-             (return-from ns-flow-pair-p t))
-           (loop
-             (let ((c (ys-peek ys)))
-               (cond
-                 ((null c) (return nil))
-                 ((eql c #\")
-                  (or (ignore-errors (c-double-quoted ys)) (ys-next ys))
-                  (when (zerop depth) (setf after-json t)))
-                 ((eql c #\')
-                  (or (ignore-errors (c-single-quoted ys)) (ys-next ys))
-                  (when (zerop depth) (setf after-json t)))
-                 ((eql c #\[)
-                  (incf depth)
-                  (setf after-json nil)
-                  (ys-next ys))
-                 ((eql c #\])
-                  (when (minusp (decf depth)) (return nil))
-                  (ys-next ys)
-                  (when (zerop depth) (setf after-json t)))
-                 ((eql c #\{)
-                  (incf depth)
-                  (setf after-json nil)
-                  (ys-next ys))
-                 ((eql c #\})
-                  (when (minusp (decf depth)) (return nil))
-                  (ys-next ys)
-                  (when (zerop depth) (setf after-json t)))
-                 ((and (zerop depth) (eql c #\:)
-                       (or after-json (colon-ends-plain-p ys t)))
-                  (return t))
-                 ((and (zerop depth) (member c '(#\, #\] #\})))
-                  (return nil))
-                 (t
-                  (setf after-json nil)
-                  (ys-next ys))))))
-      (ys-goto ys saved saved-col))))
+  "[150] An explicit key starts a pair immediately. For an implicit key,
+   look for a top-level colon on this line within 1024 characters (YAML 1.2 §7.4.2)."
+  (when (c-mapping-key-p ys t)
+    (return-from ns-flow-pair-p t))
+  ;; Peek only. The real parse decodes escapes and builds the scalar once.
+  (loop with depth = 0
+        with delimiter = nil
+        with escaped = nil
+        for offset from 0 to 1024
+        for c = (ys-peek ys offset)
+        while (and c (not (b-break-p c)))
+        do (cond
+             (escaped (setf escaped nil))
+             (delimiter
+              ;; Doubled single quotes close and reopen the quoted region.
+              (cond ((char= c delimiter) (setf delimiter nil))
+                    ((and (char= delimiter #\") (char= c #\\))
+                     (setf escaped t))))
+             ((member c '(#\" #\')) (setf delimiter c))
+             ((member c '(#\[ #\{)) (incf depth))
+             ((member c '(#\] #\}))
+              (when (zerop depth) (return nil))
+              (decf depth))
+             ((and (zerop depth) (char= c #\,)) (return nil))
+             ((and (zerop depth) (char= c #\:))
+              ;; [149] JSON-style keys also allow an adjacent value (9MMW).
+              (when (or (colon-ends-plain-p ys t offset)
+                        (and (plusp offset)
+                             (member (ys-peek ys (1- offset)) '(#\" #\' #\] #\}))))
+                (return t))))))
 
 (defun colon-after-break-p (ys)
   "True when `:` is the first non-white on its line (DK4H)."
