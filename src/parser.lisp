@@ -590,7 +590,7 @@
       (fail-parse ys "unterminated escape"))
     (cond
       ((char= e #\0) #\Nul)
-      ((char= e #\a) #\Bel)
+      ((char= e #\a) (code-char 7))
       ((char= e #\b) #\Backspace)
       ((char= e #\t) #\Tab)
       ((char= e #\n) #\Newline)
