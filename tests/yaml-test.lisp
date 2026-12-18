@@ -567,6 +567,19 @@ same single."
     (use-yaml-serdes-backend)
     (ok (eq :yaml serdes-protocol:*serdes-format*))))
 
+(deftest flow-pair-lookahead
+  (testing "Only implicit flow keys are limited to 1024 characters on one line"
+    (let* ((key (make-string 1024 :initial-element #\a))
+           (long (concatenate 'string key "b")))
+      (ok (= 1 (gethash key (aref (decode (format nil "[~A: 1]" key)) 0))))
+      (ok (signals (decode (format nil "[~A: 1]" long)) 'yaml-parse-error))
+      (ok (= 1 (gethash long (aref (decode (format nil "[? ~A : 1]" long)) 0))))
+      (ok (string= long (aref (decode (format nil "[~A]" long)) 0)))
+      (ok (signals (decode (format nil "[first~% second: 1]")) 'yaml-parse-error))))
+  (testing "Quoted punctuation is data, and adjacent values follow JSON-style keys"
+    (ok (equalp (decode "[\"a\\\",]: b\":1, 'c'',}: d':2, a:b]" :ordered t)
+                #((("a\",]: b" . 1)) (("c',}: d" . 2)) "a:b")))))
+
 (deftest nesting-limit
   "Deep input signals YAML-PARSE-LIMIT-ERROR, not stack exhaustion
    (yaml-protocol#28)."
