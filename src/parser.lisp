@@ -126,14 +126,15 @@
       (schar (ys-text ys) i))))
 
 (defun ys-next (ys)
-  "libyaml SKIP: advance index; column++ unless the char is LF (column = 0)."
+  "libyaml SKIP: advance index; column++ unless the char is a line break
+   (LF or CR, so a lone CR ends a line too; yaml-protocol#58): column = 0."
   (declare (type ys ys) (optimize (speed 3) (safety 1)))
   (let ((pos (ys-pos ys)))
     (declare (type fixnum pos))
     (when (< pos (ys-len ys))
       (let ((c (schar (ys-text ys) pos)))
         (setf (ys-pos ys) (the fixnum (1+ pos)))
-        (if (char= c #\Newline)
+        (if (or (char= c #\Newline) (char= c #\Return))
             (setf (ys-col ys) 0)
             (incf (ys-col ys)))
         c))))
@@ -432,9 +433,10 @@
 ;;;; ch. 6.8–6.9 Node Properties / Alias
 
 (defun c-byte-order-mark (ys)
-  "[3] c-byte-order-mark ::= #xFEFF"
-  (when (eql (ys-peek ys) #\ufeff)
-    (ys-next ys)))
+  "[3] c-byte-order-mark ::= #xFEFF. Not part of the line: the column stays 0."
+  (when (eql (ys-peek ys) (code-char #xfeff))
+    (ys-next ys)
+    (setf (ys-col ys) 0)))
 
 (defun parse-hex (ys n)
   (let ((acc 0))
@@ -1804,8 +1806,9 @@
         (setf i (%json-ws text i))
         (multiple-value-bind (v j2) (%json-value text i (1+ depth))
           (unless j2 (return-from %json-object (values nil nil)))
-          (setf (gethash k ht) v
-                i (%json-ws text j2))))
+          (progn
+            (%store-entry ht k v)
+            (setf i (%json-ws text j2)))))
       (cond
         ((and (< i n) (char= (schar text i) #\}))
          (return (values ht (1+ i))))

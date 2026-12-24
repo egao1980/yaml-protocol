@@ -883,3 +883,110 @@ same single."
       (ok (hash-table-p (serdes-protocol:stream-decode-value in)))
       (ok (equal "b" (serdes-protocol:stream-decode-value in)))
       (ok (eq :eof (serdes-protocol:stream-decode-value in))))))
+
+;;; yaml-protocol#57: UTF-8, UTF-16 and UTF-32 octets, with or without BOM.
+(defun %utf-octets (string encoding bom)
+  (let ((codes (map 'list #'char-code string))
+        (out '()))
+    (when bom (push #xfeff codes))
+    (dolist (c codes)
+      (ecase encoding
+        (:utf-8 (setf out (revappend (coerce (encoding-protocol:encode (string (code-char c))) 'list) out)))
+        (:utf-16le (push (ldb (byte 8 0) c) out) (push (ldb (byte 8 8) c) out))
+        (:utf-16be (push (ldb (byte 8 8) c) out) (push (ldb (byte 8 0) c) out))
+        (:utf-32le (dotimes (i 4) (push (ldb (byte 8 (* 8 i)) c) out)))
+        (:utf-32be (loop for i from 3 downto 0 do (push (ldb (byte 8 (* 8 i)) c) out)))))
+    (coerce (nreverse out) '(vector (unsigned-byte 8)))))
+
+(deftest octets-in-every-utf
+  (let ((text (format nil "a: 1~%b: [x, é]~%")))
+    (dolist (enc '(:utf-8 :utf-16le :utf-16be :utf-32le :utf-32be))
+      (dolist (bom '(nil t))
+        (ok (%lisp= (decode text) (decode (%utf-octets text enc bom)))
+            (format nil "~A~:[~; with BOM~]" enc bom)))))
+  (ok (= 1 (gethash "a" (decode (vector 97 58 32 49)))) "a simple-vector of octets")
+  (ok (= 2 (gethash "b" (decode (format nil "~Ca: 1~%b: 2~%" (code-char #xfeff)))))
+      "a BOM does not shift the first line's indentation")
+  (ok (signals (decode 42) 'yaml-parse-error))
+  (ok (signals (decode (vector 97 300)) 'yaml-parse-error))
+  (ok (signals (decode (coerce #(#xff #xfe 97) '(vector (unsigned-byte 8)))) 'yaml-parse-error)
+      "odd UTF-16")
+  (let ((v (decode "k: [1, \"ü\"]")))
+    (ok (%lisp= v (decode (encode-to-octets v))))))
+
+;;; yaml-protocol#51: json-protocol's mapping, not private copies.
+(deftest json-protocol-mapping-shared
+  (let ((json:*json-backend* nil))
+    (ok (signals (encode #\a) 'yaml-unsupported-value-error))
+    (ok (signals (encode #\a) 'json:json-unsupported-value-error))
+    (ok (equal #\a (handler-case (encode #\a)
+                     (yaml-unsupported-value-error (e) (json:json-error-datum e)))))
+    (flet ((with-a (style)
+             (handler-bind ((yaml-unsupported-value-error
+                              (lambda (e) (declare (ignore e)) (use-value "a"))))
+               (encode (vector 1 #\a) :style style))))
+      (ok (equal (format nil "- 1~%- a~%") (with-a :block)))
+      (ok (equal "[1,\"a\"]" (with-a :json))))
+    ;; Symbol keys: the same text in :block and :json (json-member-name).
+    (let ((h (make-hash-table)))
+      (setf (gethash :foo-bar h) 1 (gethash 2 h) 2)
+      (ok (equal (format nil "\"2\": 2~%foo-bar: 1~%") (encode h)))
+      (ok (equal "{\"2\":2,\"foo-bar\":1}" (encode h :style :json))))
+    (ok (equal (format nil "foo-bar: 1~%") (encode '((:foo-bar . 1)))))
+    (ok (equal "{\"foo-bar\":1}" (encode '((:foo-bar . 1)) :style :json)))
+    ;; An alist with an integer key is a list (json-kind :array) in both.
+    (ok (%lisp= (decode (encode '((1 . "a")))) (decode (encode '((1 . "a")) :style :json))))
+    ;; Keys sort by code point.
+    (let ((h (make-hash-table :test #'equal)))
+      (setf (gethash (string (code-char #x1F600)) h) 1
+            (gethash (string (code-char #xFF5E)) h) 2)
+      (ok (equal (list (string (code-char #xFF5E)) (string (code-char #x1F600)))
+                 (mapcar #'car (yaml-protocol::%map-entries h #'yaml-protocol::%json-key)))))
+    (ok (equal (format nil "- .nan~%- .inf~%- -.inf~%")
+               (float-features:with-float-traps-masked t
+                 (encode (vector float-features:double-float-nan
+                                 float-features:double-float-positive-infinity
+                                 float-features:double-float-negative-infinity)))))))
+
+;;; yaml-protocol#52: repeated keys follow json-protocol's policy.
+(deftest duplicate-keys-policy
+  (let ((block (format nil "a: 1~%b: 2~%a: 3~%"))
+        (flow "{a: 1, b: 2, a: 3}")
+        (json "{\"a\":1,\"b\":2,\"a\":3}"))
+    (dolist (text (list block flow json))
+      (ok (= 3 (gethash "a" (decode text))) "default: last wins")
+      (ok (= 3 (gethash "a" (decode text :duplicate-keys :last))))
+      (ok (= 1 (gethash "a" (decode text :duplicate-keys :first))))
+      (ok (equal '(("a" . 1) ("b" . 2)) (decode text :duplicate-keys :first :ordered t)))
+      (ok (equal '(("a" . 3) ("b" . 2)) (decode text :duplicate-keys :last :ordered t)))
+      (ok (signals (decode text :duplicate-keys :error) 'yaml-duplicate-key-error))
+      (ok (signals (decode text :duplicate-keys :error) 'json:json-duplicate-name-error))
+      (ok (signals (decode text :duplicate-keys :error) 'yaml-parse-error))
+      (ok (= 1 (gethash "a" (handler-bind ((yaml-duplicate-key-error #'continue))
+                              (decode text :duplicate-keys :error)))))
+      (ok (= 9 (gethash "a" (handler-bind ((yaml-duplicate-key-error
+                                             (lambda (e) (declare (ignore e)) (use-value 9))))
+                              (decode text :duplicate-keys :error)))))
+      (let ((json:*json-duplicate-keys* :first))
+        (ok (= 1 (gethash "a" (decode text))) "the variable is the default")))
+    (ok (signals (decode "{1: a, \"1\": b}" :duplicate-keys :error) 'yaml-duplicate-key-error)
+        "1 and \"1\" are one key")
+    (ok (signals (compose-events (parse-events block) :duplicate-keys :error)
+                 'yaml-duplicate-key-error))
+    (ok (= 1 (gethash "a" (gethash "c" (decode (format nil "b: &m {a: 0}~%c:~%  <<: *m~%  a: 1~%")
+                                               :duplicate-keys :error))))
+        "a key repeated through << does not signal")))
+
+;;; yaml-protocol#58: a lone CR ends a line, as LF and CRLF do.
+(deftest lone-cr-line-breaks
+  (flet ((cr (fmt &rest args)
+           (substitute #\Return #\Newline (apply #'format nil fmt args))))
+    (let ((h (decode (cr "a: 1~%b: 2~%"))))
+      (ok (= 1 (gethash "a" h)))
+      (ok (= 2 (gethash "b" h))))
+    (ok (equalp #("x" "y") (decode (cr "- x~%- y"))))
+    (let ((h (decode (cr "a: |~%  l1~%  l2~%b: \"q~%  r\"~%"))))
+      (ok (equal (format nil "l1~%l2~%") (gethash "a" h)))
+      (ok (equal "q r" (gethash "b" h))))
+    (ok (eql 3 (yaml-parse-error-line (%parse-error-of (cr "a: 1~%b: [~%"))))
+        "error lines count lone CRs")))

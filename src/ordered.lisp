@@ -101,19 +101,26 @@ are updated in place."
   (if (hash-table-p m) (hash-table-count m) (length m)))
 
 (defun %alist-entry-key (k)
-  "json-protocol: a symbol key is its downcased name."
-  (if (and (symbolp k) k (not (eq k t)) (not (eq k :null)))
-      (string-downcase (symbol-name k))
+  "An alist key as json-protocol names it (JSON-MEMBER-NAME: a symbol is its
+   downcased name); a YAML collection or tagged key stays as it is."
+  (if (or (stringp k) (symbolp k))
+      (json-protocol:json-member-name k)
       k))
 
-(defun %map-entries (m sort-hash-tables)
+(defun %map-entries (m &optional sort-key)
   "M's entries as (key . value): an alist in its order (the first of a
-repeated key wins); a hash-table in recorded order, sorted by
-SORT-HASH-TABLES (a predicate on keys) when given."
+repeated key wins); a hash-table in recorded order, or when SORT-KEY is given
+sorted by code point (CODE-POINT<) on (SORT-KEY key), computed once per key.
+Keys whose SORT-KEY is NIL go last, in recorded order."
   (if (hash-table-p m)
       (let ((pairs (mapcar (lambda (k) (cons k (gethash k m))) (%ordered-keys m))))
-        (if sort-hash-tables
-            (stable-sort pairs sort-hash-tables :key #'car)
+        (if sort-key
+            (mapcar #'cdr
+                    (stable-sort (mapcar (lambda (pair) (cons (funcall sort-key (car pair)) pair))
+                                         pairs)
+                                 (lambda (a b)
+                                   (if (and a b) (json-protocol:code-point< a b) (and a (not b))))
+                                 :key #'car))
             pairs))
       (let ((seen (make-hash-table :test #'equal)) (pairs '()))
         (dolist (pair m (nreverse pairs))

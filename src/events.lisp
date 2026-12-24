@@ -314,11 +314,16 @@
                    (write-char #\Newline o))
              events))))
 
-(defun %float-nan-p (x)
-  (float-features:float-nan-p x))
-
-(defun %float-infinite-p (x)
-  (float-features:float-infinity-p x))
+(defun %unsupported-value (value)
+  "Signal YAML-UNSUPPORTED-VALUE-ERROR for VALUE; USE-VALUE returns a stand-in."
+  (restart-case
+      (error 'yaml-unsupported-value-error
+             :datum value
+             :message (format nil "cannot encode ~S as YAML" value))
+    (use-value (replacement)
+      :report "Write another value in its place."
+      :interactive (lambda () (list (eval (read *query-io*))))
+      replacement)))
 
 (defun %write-float (x stream &key (non-finite :yaml))
   "Write X so the Core schema reads it back as a float: shortest digits
@@ -326,29 +331,31 @@ for its own format (a SINGLE-FLOAT prints as 1.5, not 1.5f0;
 yaml-protocol#10), always a `.', and a signed exponent (1.0e+20, which
 YAML 1.1 readers need).  Infinities and NaN are .inf / -.inf / .nan;
 NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
-  (cond
-    ((or (%float-nan-p x) (%float-infinite-p x))
-     (when (eq non-finite :error)
-       (error 'yaml-encode-error
-              :message (format nil "cannot encode ~A as JSON"
-                               (if (%float-nan-p x) "NaN" "infinity"))))
-     (write-string (cond ((%float-nan-p x) ".nan")
-                         ((plusp x) ".inf")
-                         (t "-.inf"))
-                   stream))
-    (t
-     (let* ((text (let ((*read-default-float-format* (type-of x))
-                        (*print-readably* nil))
-                    (princ-to-string x)))
-            (e (position-if #'alpha-char-p text)))
-       (cond
-         ((null e) (write-string text stream))
-         (t
-          (write-string text stream :end e)
-          (write-char #\e stream)
-          (when (digit-char-p (char text (1+ e)))
-            (write-char #\+ stream))
-          (write-string text stream :start (1+ e))))))))
+  (let ((special (json-protocol:float-special x)))
+    (cond
+      (special
+       (when (eq non-finite :error)
+         (error 'yaml-encode-error
+                :message (format nil "cannot encode ~A as JSON"
+                                 (if (eq special :nan) "NaN" "infinity"))))
+       (write-string (ecase special
+                       (:nan ".nan")
+                       (:infinity ".inf")
+                       (:-infinity "-.inf"))
+                     stream))
+      (t
+       (let* ((text (let ((*read-default-float-format* (type-of x))
+                          (*print-readably* nil))
+                      (princ-to-string x)))
+              (e (position-if #'alpha-char-p text)))
+         (cond
+           ((null e) (write-string text stream))
+           (t
+            (write-string text stream :end e)
+            (write-char #\e stream)
+            (when (digit-char-p (char text (1+ e)))
+              (write-char #\+ stream))
+            (write-string text stream :start (1+ e)))))))))
 
 (defun %write-integer (n stream)
   "N in base 10 with no radix marker, whatever printer variables the caller
@@ -375,14 +382,25 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
     ((numberp key) (%number-text key))
     (t key)))
 
+(defvar *merged-keys* nil
+  "NIL, or an EQ hash-table: mapping → EQUAL set of the keys `<<' put there.
+   Bound per decode / compose-events.")
+
 (defun merge-mapping (dest src)
   "YAML merge key <<. Existing keys win; in a sequence of mappings an
-   earlier one wins over a later one (yaml.org/type/merge.html)."
+   earlier one wins over a later one (yaml.org/type/merge.html). Keys merged
+   in are noted in *MERGED-KEYS*: an explicit key later replaces them
+   without counting as a repeat."
   (cond
     ((hash-table-p src)
      (dolist (k (%ordered-keys src))
        (unless (nth-value 1 (gethash k dest))
          (%note-new-key dest k)
+         (when *merged-keys*
+           (setf (gethash k (or (gethash dest *merged-keys*)
+                                (setf (gethash dest *merged-keys*)
+                                      (make-hash-table :test #'equal))))
+                 t))
          (setf (gethash k dest) (gethash k src)))))
     ((typep src 'yaml-sequence)
      (loop for item across src
@@ -400,14 +418,41 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
        (or (and (null tag) (eq style :plain))
            (equal tag +merge-tag+))))
 
+(defun %store-entry (ht k val)
+  "Store VAL under K in mapping HT. A repeated K goes through
+   JSON-PROTOCOL:STORE-MEMBER with *JSON-DUPLICATE-KEYS* (:backend and :last:
+   last wins; :first; :error signals YAML-DUPLICATE-KEY-ERROR, with
+   CONTINUE and USE-VALUE passed on to STORE-MEMBER's). A key `<<' merged in
+   is replaced and is no repeat."
+  (cond
+    ((not (nth-value 1 (gethash k ht)))
+     (%note-new-key ht k)
+     (setf (gethash k ht) val))
+    ((let ((merged (and *merged-keys* (gethash ht *merged-keys*))))
+       (and merged (remhash k merged)))
+     (setf (gethash k ht) val))
+    (t
+     (handler-bind ((json-protocol:json-duplicate-name-error
+                      (lambda (e)
+                        (unless (typep e 'yaml-duplicate-key-error)
+                          (restart-case
+                              (error 'yaml-duplicate-key-error
+                                     :name k :cause e
+                                     :message (format nil "duplicate mapping key ~S" k))
+                            (continue ()
+                              :report "Keep the first value."
+                              (invoke-restart (find-restart 'continue e)))
+                            (use-value (value)
+                              :report "Store another value."
+                              (invoke-restart (find-restart 'use-value e) value)))))))
+       (json-protocol:store-member ht k val json-protocol:*json-duplicate-keys*)))))
+
 (defun assign-map-entry (ht key val)
   "KEY is +MERGE-KEY+ only for a plain, untagged `<<' key: that merges.
 A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
   (if (eq key +merge-key+)
       (merge-mapping ht val)
-      (let ((k (stringify-key key)))
-        (%note-new-key ht k)
-        (setf (gethash k ht) val))))
+      (%store-entry ht (stringify-key key) val)))
 
 ;;; Explicit Core schema scalar tags: resolved tag -> function of the
 ;;; scalar text giving (values VALUE FITS-P).
@@ -483,13 +528,16 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
                      (format nil "collection tag ~A on scalar ~S" tag raw)))
       (t untagged))))
 
-(defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*))
+(defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*)
+                                (duplicate-keys json-protocol:*json-duplicate-keys*))
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
    Aliases are EQ to the anchored object. Collections are registered
    before they are filled so cycles work. ALL true → vector of documents.
    → (values TYPED RAW), as DECODE (TAGS: the tag registry, ORDERED:
-   mappings as alists in key order)."
-  (let ((*key-order* (and ordered (make-hash-table :test #'eq))))
+   mappings as alists in key order, DUPLICATE-KEYS: as DECODE)."
+  (let ((*key-order* (and ordered (make-hash-table :test #'eq)))
+        (json-protocol:*json-duplicate-keys* duplicate-keys)
+        (*merged-keys* (make-hash-table :test #'eq)))
     (%compose-events events all tags)))
 
 (defun %compose-events (events all tags)

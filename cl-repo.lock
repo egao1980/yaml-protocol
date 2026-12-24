@@ -80,4 +80,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("yaml-protocol.asd"
-   "sha256:efad95731fd6a8c0756889510809212561c7dfae3bfc6cbb8d8cbbcd829d33f6")))
+   "sha256:d24a749f105ecdf599b534aeabb8a0ba42f6f864e03f513c27adfbcf1155a2b2")))
