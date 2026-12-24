@@ -190,8 +190,13 @@ earlier registration of TAG. Returns the resolved tag."
   ((tag :initarg :tag :reader yaml-tag-error-tag)
    (cause :initarg :cause :initform nil :reader yaml-tag-error-cause))
   (:report (lambda (c s)
-             (format s "YAML tag ~A: decode handler failed~@[: ~A~]"
-                     (yaml-tag-error-tag c) (yaml-tag-error-cause c)))))
+             (format s "YAML tag error: ~A"
+                     (or (json-protocol:json-error-message c)
+                         (format nil "tag ~A: decode handler failed~@[: ~A~]"
+                                 (yaml-tag-error-tag c) (yaml-tag-error-cause c))))
+             (when (yaml-parse-error-line c)
+               (format s " (line ~D, column ~D)"
+                       (yaml-parse-error-line c) (yaml-parse-error-column c))))))
 
 (defun %tag-failure (tag cause keep &optional message)
   "Signal YAML-TAG-ERROR for TAG; USE-VALUE returns its object, CONTINUE KEEP."

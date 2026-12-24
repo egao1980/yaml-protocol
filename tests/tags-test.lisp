@@ -148,7 +148,10 @@
   (ok (hash-table-p (decode "!!map {a: 1}")))
   (ok (equalp #(1) (decode "! [1]")))
   ;; compose-events goes through the same check.
-  (ok (signals (compose-events (parse-events "!!int abc")) 'yaml-tag-error)))
+  (ok (signals (compose-events (parse-events "!!int abc")) 'yaml-tag-error))
+  (ok (search "does not fit"
+              (handler-case (decode "!!int abc")
+                (yaml-tag-error (e) (princ-to-string e))))))
 
 (deftest errors-keep-type-and-restarts
   ;; #36: translation runs in HANDLER-BIND; programming errors pass as they are.
