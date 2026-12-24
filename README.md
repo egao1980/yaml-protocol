@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.9.0** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.10.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -33,6 +33,13 @@ Loading registers the serdes format `:yaml`; it does not change `serdes-protocol
 - `yaml-parse-error` has `yaml-parse-error-position`, `-line`, `-column`, also for composer errors (#44).
 - `compose-events` runs the same composer as `decode` and checks the event stream (#41).
 - `*yaml-backend*` = `nil` signals `yaml-backend-missing` with `use-value` / `store-value` (`current-backend`, #55).
+
+0.10.0:
+
+- `decode`, `decode-all`, `decode-octets`, `compose-events` take `:duplicate-keys` (default `json-protocol:*json-duplicate-keys*`): `:backend` / `:last` last wins, `:first`, `:error` signals `yaml-duplicate-key-error` (`continue` keeps the first, `use-value`). `1` and `"1"` are one key; a key a `<<` merge put there is replaced silently (#52).
+- Octet input in UTF-8, UTF-16 or UTF-32, by BOM or null pattern (YAML 1.2.2 5.2); a BOM no longer shifts the first line; a source of another type is a `yaml-parse-error` (#57).
+- A lone CR ends a line (#58).
+- `encode` of a value outside the mapping signals `yaml-unsupported-value-error` (also `json-protocol:json-unsupported-value-error`) with `use-value`. Symbol keys write the same text in `:block` and `:json` (`json-member-name`); hash-table keys sort by code point (#51).
 
 ## Events
 
