@@ -70,6 +70,14 @@
 (defun %octets-string (octets)
   (encoding-protocol:decode octets :encoding (%octets-encoding octets)))
 
+(defun %short-print (object &optional (limit 60))
+  "OBJECT printed readably-ish, cut to LIMIT characters for messages."
+  (let* ((text (let ((*print-length* 8) (*print-level* 3) (*print-circle* t))
+                 (prin1-to-string object))))
+    (if (> (length text) limit)
+        (concatenate 'string (subseq text 0 (- limit 3)) "...")
+        text)))
+
 (defun %source-string (source)
   "SOURCE as a string: a string, a character stream, or octets in UTF-8,
    UTF-16 or UTF-32 (%OCTETS-ENCODING). Undecodable input or another type of
@@ -86,8 +94,8 @@
            (if (every (lambda (x) (typep x '(unsigned-byte 8))) source)
                (%octets-string (coerce source '(vector (unsigned-byte 8))))
                (fail nil "a vector that is not all octets")))
-          (t (fail nil "~S is not a string, octet vector or character stream"
-                   (type-of source))))
+          (t (fail nil "~A is not a string, octet vector or character stream"
+                   (%short-print source))))
       (yaml-parse-error (e) (error e))
       (json-protocol:json-parse-error (e)
         (fail e "~A" (json-protocol:json-error-message e)))

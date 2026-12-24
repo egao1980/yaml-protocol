@@ -1418,6 +1418,9 @@
    IN-SEQ — same-indent `-` after properties+break is the next item (FH7J, PW8X).
    DOC-SAME-LINE — [200] s-l+block-collection needs s-l-comments; not on `---` line.
    [104] alias nodes do not take properties (SR86)."
+  (let ((live (ys-live ys)))
+    (when live
+      (setf (live-composer-node-start live) (ys-pos ys))))
   (let ((saved (ys-pos ys))
         (saved-col (ys-col ys))
         (allow-block (and (not (eq key :implicit))
@@ -1819,15 +1822,16 @@
     (loop
       (multiple-value-bind (k j) (%json-string text i)
         (unless j (return-from %json-object (values nil nil)))
-        (setf i (%json-ws text j))
-        (unless (and (< i n) (char= (schar text i) #\:))
-          (return-from %json-object (values nil nil)))
-        (incf i)
-        (setf i (%json-ws text i))
-        (multiple-value-bind (v j2) (%json-value text i (1+ depth))
-          (unless j2 (return-from %json-object (values nil nil)))
-          (progn
-            (%store-entry ht k v)
+        (let ((key-start i))
+          (setf i (%json-ws text j))
+          (unless (and (< i n) (char= (schar text i) #\:))
+            (return-from %json-object (values nil nil)))
+          (incf i)
+          (setf i (%json-ws text i))
+          (multiple-value-bind (v j2) (%json-value text i (1+ depth))
+            (unless j2 (return-from %json-object (values nil nil)))
+            (with-key-mark (key-start text)
+              (%store-entry ht k v))
             (setf i (%json-ws text j2)))))
       (cond
         ((and (< i n) (char= (schar text i) #\}))

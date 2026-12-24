@@ -4,11 +4,14 @@
   (:export #:yaml-error
            #:yaml-parse-error
            #:yaml-encode-error
-           #:yaml-unsupported-feature
+           #:yaml-error-cause
            #:yaml-error-message
            #:yaml-tag-error
            #:yaml-tag-error-tag
            #:yaml-tag-error-cause
+           #:yaml-tag-registration-error
+           #:yaml-tag-registration-error-tag
+           #:yaml-tag-registration-error-reason
 
            #:yaml-tagged
            #:make-yaml-tagged

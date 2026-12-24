@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.12.0** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.13.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -50,6 +50,11 @@ Loading registers the serdes format `:yaml`; it does not change `serdes-protocol
 - `:aliases :reference` on the event parser: `:anchor` / `:reference` events mirror the source; a recursive alias is a reference (#63). See [reference events](#reference-events).
 - `yaml-syntax-error` (a `yaml-parse-error` and a `json-protocol:json-syntax-error`) for text the grammar rejects; `:partial t` on `decode`, `decode-all`, `decode-octets` and the event parser; strict `decode` offers `serdes-protocol:close-document` (#64). See [partial documents](#partial-documents).
 - An undefined tag handle is a plain `yaml-parse-error` (a tag error, not a syntax error).
+
+0.13.0 (breaking):
+
+- A duplicate-key error names the repeated key's line and column; a source of the wrong type is printed as its value (#61).
+- `yaml-unsupported-feature` is gone; `yaml-tag-error` has one `cause` slot (`yaml-tag-error-cause` = `json-error-cause`); `register-yaml-tag` argument mistakes signal `yaml-tag-registration-error`, not a `yaml-error`; `yaml-error-cause` (#54).
 
 ## Events
 
@@ -178,7 +183,7 @@ There is no recursive class map. Want a tree of CLOS objects → pass a function
 (yaml-protocol:decode "!Ref b")  ; => #S(REF :NAME "b")
 ```
 
-Handlers live in a `yaml-tag-registry`: `*yaml-tags*` by default, or `:tags` per call (`make-yaml-tag-registry`). A decode handler gets its content with nested handlers already applied. A handler that signals is a `yaml-tag-error` with `use-value` and `continue` (keep the `yaml-tagged`). `unregister-yaml-tag`, `find-yaml-tag`.
+Handlers live in a `yaml-tag-registry`: `*yaml-tags*` by default, or `:tags` per call (`make-yaml-tag-registry`). A decode handler gets its content with nested handlers already applied. A handler that signals is a `yaml-tag-error` with `use-value` and `continue` (keep the `yaml-tagged`); `yaml-tag-error-cause` is the handler's error. Arguments to `register-yaml-tag` that do not go together signal `yaml-tag-registration-error` (no `yaml-error`). `unregister-yaml-tag`, `find-yaml-tag`.
 
 0.5.0 (#19), as PyYAML / libyaml do:
 

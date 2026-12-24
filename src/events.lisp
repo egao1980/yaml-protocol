@@ -458,6 +458,19 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
       (merge-mapping ht val)
       (%store-entry ht (stringify-key key) val)))
 
+(defmacro with-key-mark ((position &optional text) &body body)
+  "Run BODY (storing a mapping entry). Under :DUPLICATE-KEYS :ERROR a
+   YAML-DUPLICATE-KEY-ERROR gets POSITION, the repeated key's start (in TEXT
+   when given; else the parser fills line and column)."
+  (let ((pos (gensym "POS")) (fn (gensym "BODY")))
+    `(let ((,pos ,position))
+       (flet ((,fn () ,@body))
+         (if (and ,pos (eq json-protocol:*json-duplicate-keys* :error))
+             (handler-bind ((yaml-duplicate-key-error
+                              (lambda (e) (mark-parse-error e ,text ,pos))))
+               (,fn))
+             (,fn))))))
+
 ;;; Explicit Core schema scalar tags: resolved tag -> function of the
 ;;; scalar text giving (values VALUE FITS-P).
 (defun %core-tag (name)
@@ -600,6 +613,8 @@ the first document (:null when there is none)."
   container
   (want-key t)
   pending-key
+  ;; Text position where PENDING-KEY starts (NIL: unknown).
+  key-start
   ;; A collection that is the value of a `<<' key: merged into MERGE-INTO
   ;; when it closes (it is still empty when it opens).
   merge-into
@@ -614,7 +629,9 @@ the first document (:null when there is none)."
   (depth 0 :type fixnum)
   (tagged-p nil)
   ;; *COMPOSE-REFERENCES* at creation: place reference markers.
-  (references-p nil))
+  (references-p nil)
+  ;; Text position of the node the parser is on (NIL from COMPOSE-EVENTS).
+  (node-start nil))
 
 (defun make-live-composer (&optional (hint 16))
   (%make-live-composer :anchors (make-hash-table :test #'equal :size 8)
@@ -641,13 +658,16 @@ the first document (:null when there is none)."
       (t
        (if (lframe-want-key frame)
            (setf (lframe-pending-key frame) object
+                 (lframe-key-start frame) (live-composer-node-start live)
                  (lframe-want-key frame) nil)
            (progn
-             (assign-map-entry (lframe-container frame)
-                               (lframe-pending-key frame)
-                               object)
+             (with-key-mark ((lframe-key-start frame))
+               (assign-map-entry (lframe-container frame)
+                                 (lframe-pending-key frame)
+                                 object))
              (setf (lframe-want-key frame) t
-                   (lframe-pending-key frame) nil))))))
+                   (lframe-pending-key frame) nil
+                   (lframe-key-start frame) nil))))))
   object)
 
 (defun %mark (live object anchor)

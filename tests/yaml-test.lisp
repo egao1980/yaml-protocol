@@ -977,6 +977,26 @@ same single."
                                                :duplicate-keys :error))))
         "a key repeated through << does not signal")))
 
+(deftest duplicate-key-error-position
+  "The error names the repeated key's line and column (yaml-protocol#61)."
+  (flet ((mark (text)
+           (handler-case (progn (decode text :duplicate-keys :error) nil)
+             (yaml-duplicate-key-error (e)
+               (list (yaml-parse-error-line e) (yaml-parse-error-column e))))))
+    (ok (equal '(3 0) (mark (format nil "host: a~%port: 80~%host: b.example~%"))) "block")
+    (ok (equal '(3 2) (mark (format nil "top:~%  host: a~%  host: b~%"))) "nested block")
+    (ok (equal '(3 2) (mark (format nil "- x~%- a: 1~%  &k a: 2~%"))) "key with properties")
+    (ok (equal '(1 13) (mark "{a: 1, b: 2, a: 3}")) "flow")
+    (ok (equal '(1 8) (mark "[{a: 1, a: 2}]")) "flow in flow")
+    (ok (equal '(2 1) (mark (format nil "{\"a\": 1,~% \"a\": 2}"))) "JSON")))
+
+(deftest bad-source-message
+  "A source of the wrong type is printed, not its type (yaml-protocol#61)."
+  (let ((text (handler-case (progn (decode 42) nil)
+                (yaml-parse-error (e) (princ-to-string e)))))
+    (ok (search "42 is not a string, octet vector or character stream" text))
+    (ok (not (search "INTEGER" text)))))
+
 ;;; yaml-protocol#58: a lone CR ends a line, as LF and CRLF do.
 (deftest lone-cr-line-breaks
   (flet ((cr (fmt &rest args)
