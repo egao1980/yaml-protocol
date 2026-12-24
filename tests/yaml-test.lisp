@@ -754,3 +754,23 @@ same single."
              (yaml-parse-error (e) e))))
     (ok (eql 1 (yaml-parse-error-line e)))
     (ok (eql 5 (yaml-parse-error-column e)))))
+
+;;; yaml-protocol#41: compose-events checks depth and malformed streams.
+(deftest compose-events-depth-and-malformed
+  (let ((events (let ((*yaml-max-depth* nil)) (parse-events (%deep 50 "[" "]")))))
+    (ok (signals (let ((*yaml-max-depth* 10)) (compose-events events))
+                 'yaml-parse-limit-error))
+    (ok (vectorp (compose-events events))))
+  (let ((boxed (box-events (parse-events "[1, {a: 2}]"))))
+    ;; Drop -SEQ -DOC -STR: unclosed collection.
+    (ok (signals (compose-events (subseq boxed 0 (- (length boxed) 3)))
+                 'yaml-parse-error))
+    ;; Drop -DOC -STR: missing document end.
+    (ok (signals (compose-events (subseq boxed 0 (- (length boxed) 2)))
+                 'yaml-parse-error))
+    ;; No +STR.
+    (ok (signals (compose-events (subseq boxed 1)) 'yaml-parse-error))
+    ;; An end with nothing open.
+    (ok (signals (compose-events (concatenate 'vector (subseq boxed 0 2)
+                                              (vector (elt boxed (- (length boxed) 3)))))
+                 'yaml-parse-error))))

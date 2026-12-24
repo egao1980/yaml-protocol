@@ -200,6 +200,22 @@
                               (nth-value 1 (decode in-yaml)))
                       (format nil "~A json" id))))))))))
 
+;;; yaml-protocol#41: compose-events and decode share one composer.
+(deftest yaml-test-suite-compose-matches-decode
+  (dolist (row *suite-cases*)
+    (destructuring-bind (id dir) row
+      (unless (probe-file (merge-pathnames "error" dir))
+        (let ((in-yaml (%slurp (merge-pathnames "in.yaml" dir))))
+          (multiple-value-bind (typed raw) (decode-all in-yaml)
+            (multiple-value-bind (ctyped craw)
+                (compose-events (parse-events in-yaml) :all t)
+              ;; Collection keys are EQ-distinct in EQUAL tables, so %LISP= cannot
+              ;; pair them: compare the encoded text as well.
+              (ok (flet ((same (a b)
+                           (or (%lisp= a b) (string= (encode a) (encode b)))))
+                    (and (same typed ctyped) (same raw craw)))
+                  (format nil "~A compose = decode" id)))))))))
+
 ;;; Encoder conformance: every valid case with a non-empty in.json.
 ;;; decode in.yaml → encode (:block, and native :json) → decode again
 ;;; must equal in.json (the same %LISP= check as above).  :block output

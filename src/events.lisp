@@ -440,124 +440,6 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
            (resolve-plain raw)
            raw)))))
 
-(defstruct composer
-  events
-  (index 0 :type fixnum)
-  (n 0 :type fixnum)
-  (packed-p nil)
-  (anchors nil)
-  (tagged-p nil))
-
-(declaim (inline %c-kind %c-anchor %c-tag %c-style %c-value))
-
-(defun %c-kind (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-kind (composer-events c) i)
-      (yaml-event-kind (aref (composer-events c) i))))
-
-(defun %c-anchor (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-anchor (composer-events c) i)
-      (yaml-event-anchor (aref (composer-events c) i))))
-
-(defun %c-tag (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-tag (composer-events c) i)
-      (yaml-event-tag (aref (composer-events c) i))))
-
-(defun %c-style (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-style (composer-events c) i)
-      (yaml-event-style (aref (composer-events c) i))))
-
-(defun %c-value (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-value (composer-events c) i)
-      (yaml-event-value (aref (composer-events c) i))))
-
-(defun %c-peek (c)
-  (let ((i (composer-index c)))
-    (when (< i (composer-n c))
-      (%c-kind c i))))
-
-(defun %c-next (c)
-  "Advance. Returns the event index (not a boxed YAML-EVENT)."
-  (when (>= (composer-index c) (composer-n c))
-    (error 'yaml-parse-error :message "unexpected end of event stream"))
-  (prog1 (composer-index c)
-    (incf (composer-index c))))
-
-(defun %c-expect (c kind)
-  (let ((i (%c-next c)))
-    (unless (eq (%c-kind c i) kind)
-      (error 'yaml-parse-error
-             :message (format nil "expected ~A got ~A" kind (%c-kind c i))))
-    i))
-
-(defun %c-bind (c i object)
-  (let ((anchor (%c-anchor c i)))
-    (when anchor
-      (setf (gethash anchor (composer-anchors c)) object)))
-  object)
-
-(defun %compose-node (c)
-  (let ((i (%c-next c)))
-    (ecase (%c-kind c i)
-      (:alias
-       (let* ((name (%c-value c i))
-              (val (gethash name (composer-anchors c) :missing)))
-         (when (eq val :missing)
-           (error 'yaml-parse-error
-                  :message (format nil "unknown alias *~A" name)))
-         val))
-      (:scalar
-       (let ((tag (%c-tag c i)))
-         (%c-bind c i (if (%kept-tag-p tag)
-                          (progn (setf (composer-tagged-p c) t)
-                                 (make-yaml-tagged tag (or (%c-value c i) "")
-                                                   (%c-style c i)))
-                          (%resolve-scalar-raw (%c-value c i) tag (%c-style c i))))))
-      (:sequence-start
-       (with-nesting
-         (let ((items (make-array 0 :adjustable t :fill-pointer 0)))
-           (prog1 (%c-bind c i (%c-tag-node c i items))
-             (loop until (eq (%c-peek c) :sequence-end)
-                   do (vector-push-extend (%compose-node c) items))
-             (%c-expect c :sequence-end)))))
-      (:mapping-start
-       (with-nesting
-         (let ((ht (make-hash-table :test #'equal)))
-           (prog1 (%c-bind c i (%c-tag-node c i ht))
-             (loop until (eq (%c-peek c) :mapping-end)
-                   do (assign-map-entry ht (%compose-key c) (%compose-node c)))
-             (%c-expect c :mapping-end))))))))
-
-(defun %c-tag-node (c i container)
-  "CONTAINER, or a YAML-TAGGED around it when event I has a kept tag."
-  (let ((tag (%c-tag c i)))
-    (if (%kept-tag-p tag)
-        (progn (setf (composer-tagged-p c) t)
-               (make-yaml-tagged tag container))
-        container)))
-
-(defun %compose-key (c)
-  "A mapping key: +MERGE-KEY+ for a plain `<<', else the composed node."
-  (let ((j (composer-index c)))
-    (if (and (eq (%c-peek c) :scalar)
-             (%merge-key-scalar-p (%c-value c j) (%c-tag c j) (%c-style c j)))
-        (progn (%c-next c) +merge-key+)
-        (%compose-node c))))
-
 (defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*))
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
    Aliases are EQ to the anchored object. Collections are registered
@@ -568,37 +450,44 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
     (%compose-events events all tags)))
 
 (defun %compose-events (events all tags)
-  (multiple-value-bind (stream n packed-p)
-      (cond
-        ((yaml-events-p events)
-         (values events (yaml-events-count events) t))
-        ((and (vectorp events) (not (stringp events)))
-         (values events (length events) nil))
-        (t
-         (let ((v (coerce events 'vector)))
-           (values v (length v) nil))))
-    (let ((c (make-composer :events stream :n n :packed-p packed-p
-                            :anchors (make-hash-table :test #'equal)))
-          (docs '()))
-      (%c-expect c :stream-start)
-      (loop
-        (let ((k (%c-peek c)))
+  "Feed EVENTS to the live composer DECODE uses, checking the stream shape
+   the parser guarantees (one +STR first, nodes only inside a document)."
+  (let* ((packed-p (yaml-events-p events))
+         (events (if (or packed-p (vectorp events)) events (coerce events 'vector)))
+         (n (if packed-p (yaml-events-count events) (length events)))
+         (live (make-live-composer))
+         (in-doc nil))
+    (flet ((bad (fmt &rest args)
+             (error 'yaml-parse-error :message (apply #'format nil fmt args))))
+      (dotimes (i n (when (or in-doc (zerop n)) (bad "unexpected end of event stream")))
+        (multiple-value-bind (kind anchor tag style value)
+            (if packed-p
+                (values (event-kind events i) (event-anchor events i)
+                        (event-tag events i) (event-style events i)
+                        (event-value events i))
+                (let ((e (aref events i)))
+                  (values (yaml-event-kind e) (yaml-event-anchor e)
+                          (yaml-event-tag e) (yaml-event-style e)
+                          (yaml-event-value e))))
           (cond
-            ((or (null k) (eq k :stream-end))
+            ((zerop i)
+             (unless (eq kind :stream-start)
+               (bad "expected STREAM-START got ~A" kind)))
+            ((eq kind :stream-start) (bad "unexpected event ~A" kind))
+            ((eq kind :stream-end)
+             (when in-doc (bad "expected DOCUMENT-END got ~A" kind))
              (return))
-            ((eq k :document-start)
-             (%c-next c)
-             (setf (composer-anchors c) (make-hash-table :test #'equal))
-             (if (eq (%c-peek c) :document-end)
-                 (push :null docs)
-                 (push (%compose-node c) docs))
-             (%c-expect c :document-end))
-            (t
-             (error 'yaml-parse-error
-                    :message (format nil "unexpected event ~A" k))))))
-      (when (eq (%c-peek c) :stream-end)
-        (%c-next c))
-      (finish-documents (nreverse docs) (composer-tagged-p c) tags all))))
+            ((eq kind :document-start)
+             (when in-doc (bad "expected DOCUMENT-END got ~A" kind))
+             (setf in-doc t)
+             (live-doc-start live))
+            ((not in-doc) (bad "unexpected event ~A" kind))
+            ((eq kind :document-end)
+             (setf in-doc nil)
+             (live-doc-end live))
+            (t (live-emit live kind anchor tag (or style :plain) value))))))
+    (multiple-value-bind (docs tagged-p) (live-result live :all t)
+      (finish-documents (coerce docs 'list) tagged-p tags all))))
 
 (defun finish-documents (docs tagged-p registry all)
   "DOCS (a list) → (values TYPED RAW): a vector of each when ALL, else
@@ -631,6 +520,7 @@ the first document (:null when there is none)."
   (docs nil)
   (root :empty)
   (hint 16 :type fixnum)
+  (depth 0 :type fixnum)
   (tagged-p nil))
 
 (defun make-live-composer (&optional (hint 16))
@@ -649,6 +539,8 @@ the first document (:null when there is none)."
   (let ((frame (car (live-composer-stack live))))
     (cond
       ((null frame)
+       (unless (eq (live-composer-root live) :empty)
+         (error 'yaml-parse-error :message "more than one node in a document"))
        (setf (live-composer-root live) object))
       ((eq (lframe-kind frame) :seq)
        (vector-push-extend object (lframe-container frame)))
@@ -667,7 +559,8 @@ the first document (:null when there is none)."
 (defun live-doc-start (live)
   (clrhash (live-composer-anchors live))
   (setf (live-composer-root live) :empty
-        (live-composer-stack live) nil))
+        (live-composer-stack live) nil
+        (live-composer-depth live) 0))
 
 (defun live-doc-end (live)
   (when (live-composer-stack live)
@@ -708,7 +601,13 @@ the first document (:null when there is none)."
 
 (defun live-open (live kind container node anchor)
   "Bind and place NODE (CONTAINER, possibly tagged), then push its frame.
-   The value of a pending `<<' key is merged when it closes, not placed."
+   The value of a pending `<<' key is merged when it closes, not placed.
+   Past *YAML-MAX-DEPTH* signals YAML-PARSE-LIMIT-ERROR (hand-built
+   streams too)."
+  (let ((depth (incf (live-composer-depth live)))
+        (max *yaml-max-depth*))
+    (when (and max (> depth max))
+      (%nesting-limit-error max)))
   (live-bind live node anchor)
   (let ((parent (car (live-composer-stack live)))
         (frame (%lframe kind container)))
@@ -728,7 +627,10 @@ the first document (:null when there is none)."
     (unless (and frame (eq (lframe-kind frame) kind))
       (error 'yaml-parse-error
              :message (if (eq kind :seq) "unexpected -SEQ" "unexpected -MAP")))
+    (unless (lframe-want-key frame)
+      (error 'yaml-parse-error :message "mapping key without a value"))
     (pop (live-composer-stack live))
+    (decf (live-composer-depth live))
     (when (lframe-merge-into frame)
       (merge-mapping (lframe-merge-into frame) (lframe-node frame)))))
 
