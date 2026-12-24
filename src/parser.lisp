@@ -1663,231 +1663,52 @@
           (return))
         (setf need-suffix (eq kind t))))))
 
-(defun %json-ws (text i)
-  (declare (type simple-string text) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (let ((n (length text)))
-    (loop while (and (< i n)
-                     (let ((c (schar text i)))
-                       (or (char= c #\Space) (char= c #\Tab)
-                           (char= c #\Newline) (char= c #\Return))))
-          do (incf i))
-    i))
+(defvar *json-reader* (json-protocol:make-builtin-backend)
+  "json-protocol's built-in backend: the JSON fast path, whatever
+*JSON-BACKEND* is.")
 
-(defun %json-string (text i)
-  (declare (type simple-string text) (type fixnum i))
-  (let ((n (length text)))
-    (unless (and (< i n) (char= (schar text i) #\"))
-      (return-from %json-string (values nil nil)))
-    (incf i)
-    (let ((start i)
-          (need-copy nil)
-          (out nil))
-      (flet ((ensure-copy ()
-               (unless need-copy
-                 (setf need-copy t
-                       out (make-array (max 0 (- i start))
-                                       :element-type 'character
-                                       :adjustable t
-                                       :fill-pointer (max 0 (- i start))))
-                 (when (plusp (- i start))
-                   (replace out text :start2 start :end2 i)))))
-        (loop
-          (when (>= i n)
-            (return-from %json-string (values nil nil)))
-          (let ((c (schar text i)))
-            (cond
-              ((char= c #\")
-               (return (values (if need-copy
-                                   (subseq out 0 (fill-pointer out))
-                                   (%text-slice text start i))
-                               (1+ i))))
-              ((char= c #\\)
-               (ensure-copy)
-               (incf i)
-               (when (>= i n)
-                 (return-from %json-string (values nil nil)))
-               (let ((e (schar text i)))
-                 (case e
-                   (#\" (vector-push-extend #\" out))
-                   (#\\ (vector-push-extend #\\ out))
-                   (#\/ (vector-push-extend #\/ out))
-                   (#\b (vector-push-extend #\Backspace out))
-                   (#\f (vector-push-extend #\Page out))
-                   (#\n (vector-push-extend #\Newline out))
-                   (#\r (vector-push-extend #\Return out))
-                   (#\t (vector-push-extend #\Tab out))
-                   (#\u
-                    (when (> (+ i 5) n)
-                      (return-from %json-string (values nil nil)))
-                    (let ((code 0))
-                      (dotimes (k 4)
-                        (incf i)
-                        (let ((d (digit-char-p (schar text i) 16)))
-                          (unless d
-                            (return-from %json-string (values nil nil)))
-                          (setf code (+ (* code 16) d))))
-                      (vector-push-extend (or (code-char code) #\?) out)))
-                   (t (return-from %json-string (values nil nil))))
-                 (incf i)))
-              ((char< c #\Space)
-               (return-from %json-string (values nil nil)))
-              (t
-               (when need-copy
-                 (vector-push-extend c out))
-               (incf i)))))))))
+(defun %integer-minus-zero-p (text)
+  "TEXT may hold the JSON number `-0' (no fraction or exponent): `-0' with no
+   digit, `.', `e' or `E' after it. Strings can match too."
+  (loop with n = (length text)
+        for i = (search "-0" text) then (search "-0" text :start2 (+ i 2))
+        while i
+        thereis (let ((j (+ i 2)))
+                  (or (>= j n) (not (find (char text j) "0123456789.eE"))))))
 
-(defun %json-number (text i)
-  (declare (type simple-string text) (type fixnum i))
-  (let ((n (length text))
-        (start i))
-    (flet ((digit-at-p (i)
-             ;; ASCII only: DIGIT-CHAR-P takes other scripts' digits, which
-             ;; the reader then interned as symbols (yaml-protocol#26).
-             (and (< i n) (char<= #\0 (schar text i) #\9))))
-      (when (and (< i n) (char= (schar text i) #\-))
-        (incf i))
-      (when (>= i n)
-        (return-from %json-number (values nil nil)))
-      (let ((c (schar text i)))
-        (cond
-          ((char= c #\0) (incf i))
-          ((char<= #\1 c #\9)
-           (loop do (incf i)
-                 while (digit-at-p i)))
-          (t (return-from %json-number (values nil nil)))))
-      (let ((realp nil))
-        (when (and (< i n) (char= (schar text i) #\.))
-          (incf i)
-          (unless (digit-at-p i)
-            (return-from %json-number (values nil nil)))
-          (setf realp t)
-          (loop do (incf i)
-                while (digit-at-p i)))
-        (when (and (< i n) (or (char= (schar text i) #\e) (char= (schar text i) #\E)))
-          (incf i)
-          (when (and (< i n) (or (char= (schar text i) #\+) (char= (schar text i) #\-)))
-            (incf i))
-          (unless (digit-at-p i)
-            (return-from %json-number (values nil nil)))
-          (setf realp t)
-          (loop do (incf i)
-                while (digit-at-p i)))
-        (values (if realp
-                    (or (%read-decimal-float text start i)
-                        (return-from %json-number (values nil nil)))
-                    (parse-integer text :start start :end i))
-                i)))))
-
-(defun %json-value (text i depth)
-  (declare (type simple-string text) (type fixnum i depth))
-  (setf i (%json-ws text i))
-  (when (>= i (length text))
-    (return-from %json-value (values nil nil)))
-  (let ((c (schar text i)))
-    (cond
-      ((char= c #\") (%json-string text i))
-      ((char= c #\{) (%json-object text i depth))
-      ((char= c #\[) (%json-array text i depth))
-      ((char= c #\t)
-       (if (and (<= (+ i 4) (length text))
-                (string= text "true" :start1 i :end1 (+ i 4)))
-           (values t (+ i 4))
-           (values nil nil)))
-      ((char= c #\f)
-       (if (and (<= (+ i 5) (length text))
-                (string= text "false" :start1 i :end1 (+ i 5)))
-           (values nil (+ i 5))
-           (values nil nil)))
-      ((char= c #\n)
-       (if (and (<= (+ i 4) (length text))
-                (string= text "null" :start1 i :end1 (+ i 4)))
-           (values :null (+ i 4))
-           (values nil nil)))
-      ((or (char= c #\-) (digit-char-p c))
-       (%json-number text i))
-      (t (values nil nil)))))
-
-(defun %json-object (text i depth)
-  (declare (type simple-string text) (type fixnum i depth))
-  ;; Too deep: fall back, so the YAML parser signals the limit error (#28).
-  (when (and *yaml-max-depth* (> depth *yaml-max-depth*))
-    (return-from %json-object (values nil nil)))
-  (incf i)
-  (setf i (%json-ws text i))
-  (let ((n (length text))
-        (ht (make-hash-table :test #'equal)))
-    (when (and (< i n) (char= (schar text i) #\}))
-      (return-from %json-object (values ht (1+ i))))
-    (loop
-      (multiple-value-bind (k j) (%json-string text i)
-        (unless j (return-from %json-object (values nil nil)))
-        (let ((key-start i))
-          (setf i (%json-ws text j))
-          (unless (and (< i n) (char= (schar text i) #\:))
-            (return-from %json-object (values nil nil)))
-          (incf i)
-          (setf i (%json-ws text i))
-          (multiple-value-bind (v j2) (%json-value text i (1+ depth))
-            (unless j2 (return-from %json-object (values nil nil)))
-            (with-key-mark (key-start text)
-              (%store-entry ht k v))
-            (setf i (%json-ws text j2)))))
-      (cond
-        ((and (< i n) (char= (schar text i) #\}))
-         (return (values ht (1+ i))))
-        ((and (< i n) (char= (schar text i) #\,))
-         (incf i)
-         (setf i (%json-ws text i))
-         (when (and (< i n) (char= (schar text i) #\}))
-           (return-from %json-object (values nil nil))))
-        (t (return-from %json-object (values nil nil)))))))
-
-(defun %json-array (text i depth)
-  (declare (type simple-string text) (type fixnum i depth))
-  ;; Too deep: fall back, so the YAML parser signals the limit error (#28).
-  (when (and *yaml-max-depth* (> depth *yaml-max-depth*))
-    (return-from %json-array (values nil nil)))
-  (incf i)
-  (setf i (%json-ws text i))
-  (let ((n (length text))
-        (items (make-array 4 :adjustable t :fill-pointer 0)))
-    (when (and (< i n) (char= (schar text i) #\]))
-      (return-from %json-array (values items (1+ i))))
-    (loop
-      (multiple-value-bind (v j) (%json-value text i (1+ depth))
-        (unless j (return-from %json-array (values nil nil)))
-        (vector-push-extend v items)
-        (setf i (%json-ws text j)))
-      (cond
-        ((and (< i n) (char= (schar text i) #\]))
-         (return (values items (1+ i))))
-        ((and (< i n) (char= (schar text i) #\,))
-         (incf i)
-         (setf i (%json-ws text i))
-         (when (and (< i n) (char= (schar text i) #\]))
-           (return-from %json-array (values nil nil))))
-        (t (return-from %json-array (values nil nil)))))))
+(defun %minus-zero-in-p (value)
+  "VALUE, a decoded JSON value, holds a negative zero float."
+  (typecase value
+    (float (and (zerop value) (minusp (float-sign value))))
+    (hash-table (loop for v being the hash-values of value
+                        thereis (%minus-zero-in-p v)))
+    (string nil)
+    (vector (some #'%minus-zero-in-p value))
+    (t nil)))
 
 (defun try-json-fast-path (text)
-  "Strict JSON → Lisp mapping. Leftover (including `# comment`) → fail.
-   Returns (values value t) or (values nil nil). Decode only — no events."
-  (let* ((text (if (simple-string-p text) text (copy-seq text)))
-         (i 0)
-         (n (length text)))
-    (declare (type simple-string text) (type fixnum i n))
-    (when (and (plusp n) (char= (schar text 0) #\ufeff))
-      (setf i 1))
-    (setf i (%json-ws text i))
-    (when (>= i n)
-      (return-from try-json-fast-path (values nil nil)))
-    (multiple-value-bind (val j) (%json-value text i 1)
-      (unless j
-        (return-from try-json-fast-path (values nil nil)))
-      (setf j (%json-ws text j))
-      (if (>= j n)
-          (values val t)
-          (values nil nil)))))
+  "TEXT (after a BOM) read as one JSON text by json-protocol's built-in
+   backend, with *YAML-MAX-DEPTH* and *JSON-DUPLICATE-KEYS*.
+   → (values VALUE T), or (values NIL NIL) when it is no JSON text or a
+   limit or the duplicate-key policy refuses it: the YAML parser then reads
+   it and signals its own error. Also (values NIL NIL) while keeping key
+   order (:ORDERED; decoded objects do not keep it) and for an integer `-0'
+   (JSON readers give -0.0d0, YAML's Core schema 0). Decode only — no
+   events."
+  (when *key-order*
+    (return-from try-json-fast-path (values nil nil)))
+  (let ((text (if (and (plusp (length text)) (char= (char text 0) (code-char #xfeff)))
+                  (subseq text 1)
+                  text)))
+    (handler-case
+        (let ((value (json-protocol:backend-decode *json-reader* text
+                                                   :max-depth *yaml-max-depth*
+                                                   :max-string-length nil)))
+          (if (and (%integer-minus-zero-p text) (%minus-zero-in-p value))
+              (values nil nil)
+              (values value t)))
+      (json-protocol:json-error ()
+        (values nil nil)))))
 
 (defun %run-parser (ys)
   "The whole stream on YS: BOM, tag handles, +STR, documents, -STR. Errors

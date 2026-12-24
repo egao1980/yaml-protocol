@@ -143,6 +143,13 @@ Anchors are registered **before** a collection is filled, so `&a [1, *a]` and `&
 
 **Encode (`:block`)** walks twice: count `eq` hits, assign `idN` to objects seen ≥2 times, then emit with a **visited set** — first time `&idN`, later `*idN`. An alist (string or symbol keys) is a mapping, shared or not: a shared alist gets its anchor on the mapping, like a shared hash-table. `:style :json` has no aliases: a cycle (`graph-cyclic-p`, gray/visited set) is `yaml-encode-error`. Do not walk a composed value without a seen table.
 
+**JSON goes through json-protocol** (0.14.0, #34). A document that is one JSON text is read by json-protocol's built-in backend (whatever `*json-backend*` is), and `:style :json` writes with `json-protocol:encode`; yaml-protocol has no JSON reader or writer of its own. Text the JSON reader refuses (not JSON, a limit, the duplicate-key policy) goes to the YAML parser, which gives the YAML value or error. `:ordered t` and an integer `-0` (YAML's `0`, a JSON reader's `-0.0d0`) also take the YAML parser. What changed with 0.14.0:
+
+- `\u` surrogate pairs in a JSON document combine into one character (`"😀"` → 😀). Lone surrogates keep their code point. The YAML parser does not combine them.
+- A BOM before a JSON text is skipped as before; json-protocol's own rules (no BOM, form feed or trailing text inside the JSON text) decide what is JSON.
+- Floats: JSON numbers read as `double-float`; one outside the double range (`1e-400`, `1E400`) is not JSON for the fast path, so the YAML parser reads it. `:style :json` writes json-protocol's float text (`1.0e20`, no `+`), the same with any backend.
+- Decode of a 3.6 MB JSON-shaped document (SBCL, best of 5): 41 ms before, 28 ms after.
+
 Block output has no trailing whitespace (yamllint `trailing-spaces` clean). A scalar, `{}`, `[]` or `*idN` goes on its key's line as `key: value`. A nested mapping or sequence goes below as `key:` + newline; a shared one keeps its anchor on the key's line (`key: &id1`). A block document ends with exactly one newline (yamllint `new-line-at-end-of-file`, like PyYAML's `dump`); `:style :json` adds none.
 
 Strings are plain only when both this decoder (YAML 1.2 Core) and a YAML 1.1 reader such as PyYAML read them back as the same string. Otherwise they are double-quoted: an indicator first (`- `, `? `, `: `, `%`, `@`, `` ` ``, `&`, `*`, `!`, `|`, `>`, quotes, brackets, `#`), `:`, `#` or `,` anywhere, `---` / `...`, a leading or trailing blank, control characters (written as `\uXXXX`), anything Core resolves to null/bool/number (`~`, `true`, `.5`, `1e3`, `.inf`), and 1.1 extras (`yes`/`no`/`on`/`off`, `=`, `<<`, `1_000`, `0b1`, `017`). Floats print their shortest digits with a `.` and a signed exponent (`0.1`, `1.0e+20`, `.inf`, `-.inf`, `.nan`): a double decodes back `eql`; a single (`1.5`, not `1.5f0`) decodes as the double of those digits.
@@ -228,7 +235,7 @@ Vendored corpus: [yaml-test-suite](https://github.com/yaml/yaml-test-suite) tag 
 - `error` present → `parse-events` must signal `yaml-parse-error`
 - else `format-events` must match `test.event`
 - `in.json` present → composed value must match that JSON
-- encoder check (`yaml-test-suite-encode-round-trip`): every valid case with a non-empty `in.json` is decoded, encoded as `:block` and as native `:json`, decoded again, and must still match `in.json`; `:block` output must end with exactly one newline. 274 cases run, none skipped (`*encode-skips*` lists any skip with its reason).
+- encoder check (`yaml-test-suite-encode-round-trip`): every valid case with a non-empty `in.json` is decoded, encoded as `:block` and as `:json`, decoded again, and must still match `in.json`; `:block` output must end with exactly one newline. 274 cases run, none skipped (`*encode-skips*` lists any skip with its reason).
 
 ## License
 
