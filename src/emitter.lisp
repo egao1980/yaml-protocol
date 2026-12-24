@@ -361,19 +361,17 @@ PyYAML (yaml-protocol#10).  Over-quoting is safe; under-quoting is not."
        (stringp (resolve-plain s))))
 
 (defun %emit-quoted (s stream)
-  "Double-quoted scalar.  Non-printables go out as \\uXXXX, which YAML
-and JSON both read, so :json output stays valid JSON."
+  "Double-quoted scalar.  \" \\ newline return tab go out as letter escapes
+(from the parser's table), other non-printables as \\uXXXX: YAML and JSON
+both read these, so :json output stays valid JSON."
   (write-char #\" stream)
   (loop for c across s
-        do (case c
-             (#\" (write-string "\\\"" stream))
-             (#\\ (write-string "\\\\" stream))
-             (#\Newline (write-string "\\n" stream))
-             (#\Return (write-string "\\r" stream))
-             (#\Tab (write-string "\\t" stream))
-             (t (if (%nonprintable-char-p c)
-                    (format stream "\\u~4,'0X" (char-code c))
-                    (write-char c stream)))))
+        do (cond
+             ((member c '(#\" #\\ #\Newline #\Return #\Tab))
+              (%write-escape c stream))
+             ((%nonprintable-char-p c)
+              (format stream "\\u~4,'0X" (char-code c)))
+             (t (write-char c stream))))
   (write-char #\" stream))
 
 (defun %indent (stream n)

@@ -179,24 +179,11 @@
     (if live
         (live-emit live kind anchor tag style value)
         (emit-packed ys kind implicit flow-p anchor tag style value))))
-(defun emit (ys kind &key (implicit t) flow-p anchor tag style value)
-  (emit-event ys kind implicit flow-p anchor tag style value))
+(declaim (inline emit))
 
-(define-compiler-macro emit (&whole form ys kind &rest args)
-  (if (and (evenp (length args))
-           (loop for k in args by #'cddr always (keywordp k)))
-      (let ((implicit t) (flow-p nil) (anchor nil) (tag nil)
-            (style :plain) (value nil))
-        (loop for (k v) on args by #'cddr
-              do (ecase k
-                   (:implicit (setf implicit v))
-                   (:flow-p (setf flow-p v))
-                   (:anchor (setf anchor v))
-                   (:tag (setf tag v))
-                   (:style (setf style v))
-                   (:value (setf value v))))
-        `(emit-event ,ys ,kind ,implicit ,flow-p ,anchor ,tag ,style ,value))
-      form))
+(defun emit (ys kind &key (implicit t) flow-p anchor tag style value)
+  "Keyword form of EMIT-EVENT; inlined, so constant keywords cost nothing."
+  (emit-event ys kind implicit flow-p anchor tag style value))
 
 (defmacro with-ys-checkpoint ((ys) &body body)
   "Restore mark, event fp, buf fp. Nil ys-live so lookahead cannot
@@ -277,25 +264,35 @@
 
 ;;;; ch. 5 Character Set
 
-(defun s-space-p (c)
-  "[31] s-space ::= #x20"
-  (declare (optimize (speed 3) (safety 1)))
-  (eql c #\Space))
+(defmacro define-char-class (name production spec)
+  "Define the inlined predicate NAME-P for YAML 1.2.2 production [PRODUCTION].
+   SPEC is the class's characters (a string or a list), or (:or CLASS ...)
+   naming classes defined before. The predicate takes a character or NIL."
+  (let* ((union-p (and (consp spec) (eq (first spec) :or)))
+         (chars (unless union-p (coerce spec 'list)))
+         (fn (intern (format nil "~A-P" name) (symbol-package name)))
+         (doc (format nil "[~D] ~(~A~) ::= ~A" production name
+                      (if union-p
+                          (format nil "~{~(~A~)~^ | ~}" (rest spec))
+                          (format nil "~{~S~^ | ~}" chars)))))
+    `(progn
+       (declaim (inline ,fn))
+       (defun ,fn (c)
+         ,doc
+         (declare (optimize (speed 3) (safety 1)))
+         ,(if union-p
+              `(or ,@(mapcar (lambda (class)
+                               `(,(intern (format nil "~A-P" class) (symbol-package name)) c))
+                             (rest spec)))
+              `(case c ((,@chars) t) (t nil)))))))
 
-(defun s-tab-p (c)
-  "[32] s-tab ::= #x9"
-  (declare (optimize (speed 3) (safety 1)))
-  (eql c #\Tab))
+(define-char-class s-space 31 " ")
 
-(defun s-white-p (c)
-  "[33] s-white ::= s-space | s-tab"
-  (declare (optimize (speed 3) (safety 1)))
-  (or (eql c #\Space) (eql c #\Tab)))
+(define-char-class s-tab 32 (#\Tab))
 
-(defun b-break-p (c)
-  "[28] b-break — CR | LF; CRLF is consumed in [29] b-as-line-feed"
-  (declare (optimize (speed 3) (safety 1)))
-  (or (eql c #\Newline) (eql c #\Return)))
+(define-char-class s-white 33 (:or s-space s-tab))
+
+(define-char-class b-break 28 (#\Newline #\Return))
 
 (defun ns-char-p (c)
   "[34] ns-char ::= nb-char - s-white"
@@ -310,20 +307,9 @@
   "[38] ns-word-char ::= ns-dec-digit | ns-ascii-letter | '-'"
   (and c (or (alphanumericp c) (char= c #\-))))
 
-(defun c-indicator-p (c)
-  "[22] c-indicator"
-  (declare (optimize (speed 3) (safety 1)))
-  (and c (or (char= c #\-) (char= c #\?) (char= c #\:) (char= c #\,)
-             (char= c #\[) (char= c #\]) (char= c #\{) (char= c #\})
-             (char= c #\#) (char= c #\&) (char= c #\*) (char= c #\!)
-             (char= c #\|) (char= c #\>) (char= c #\') (char= c #\")
-             (char= c #\%) (char= c #\@) (char= c #\`))))
+(define-char-class c-indicator 22 "-?:,[]{}#&*!|>'\"%@`")
 
-(defun c-flow-indicator-p (c)
-  "[23] c-flow-indicator ::= ',' | '[' | ']' | '{' | '}'"
-  (declare (optimize (speed 3) (safety 1)))
-  (and c (or (char= c #\,) (char= c #\[) (char= c #\])
-             (char= c #\{) (char= c #\}))))
+(define-char-class c-flow-indicator 23 ",[]{}")
 
 ;;;; ch. 6 Structural Characters — indentation, separation, comments
 
@@ -495,8 +481,7 @@
 
 (defun ns-tag-char-p (c)
   "[40] ns-tag-char — ns-uri-char minus '!' / c-flow-indicator. `:` allowed."
-  (and c (not (s-white-p c)) (not (b-break-p c))
-       (not (member c '(#\[ #\] #\{ #\} #\,)))))
+  (and (ns-char-p c) (not (c-flow-indicator-p c))))
 
 (defun c-verbatim-tag (ys)
   "[98] c-verbatim-tag ::= '!' '<' ns-uri-char+ '>'
@@ -521,8 +506,7 @@
 
 (defun ns-anchor-char-p (c)
   "[102] ns-anchor-char ::= ns-char - c-flow-indicator. `:` is allowed (2SXE)."
-  (and c (not (s-white-p c)) (not (b-break-p c))
-       (not (member c '(#\[ #\] #\{ #\} #\,)))))
+  (and (ns-char-p c) (not (c-flow-indicator-p c))))
 
 (defun ns-anchor-name (ys)
   "[103] ns-anchor-name ::= ns-anchor-char+"
@@ -612,32 +596,20 @@
   (let ((e (ys-next ys)))
     (when (null e)
       (fail-parse ys "unterminated escape"))
-    (cond
-      ((char= e #\0) #\Nul)
-      ((char= e #\a) (code-char 7))
-      ((char= e #\b) #\Backspace)
-      ((char= e #\t) #\Tab)
-      ((char= e #\n) #\Newline)
-      ((char= e #\v) #\Vt)
-      ((char= e #\f) #\Page)
-      ((char= e #\r) #\Return)
-      ((char= e #\e) #\Esc)
-      ((char= e #\") #\")
-      ((char= e #\/) #\/)
-      ((char= e #\\) #\\)
-      ((char= e #\N) (code-char #x85))
-      ((char= e #\_) (code-char #xa0))
-      ((char= e #\L) (code-char #x2028))
-      ((char= e #\P) (code-char #x2029))
-      ((char= e #\x) (code-char (parse-hex ys 2)))
-      ((char= e #\u) (code-char (parse-hex ys 4)))
-      ((char= e #\U) (code-char (parse-hex ys 8)))
-      ((or (char= e #\Newline) (char= e #\Return))
-       (when (and (char= e #\Return) (eql (ys-peek ys) #\Newline))
-         (ys-next ys))
-       :escaped-break)
-      ((s-white-p e) e)                  ; `\` + tab (3RLN/01), not `\.` (55WF)
-      (t (fail-parse ys "unknown escape \\~A" e)))))
+    (macrolet ((table-case (var &rest more)
+                 `(case ,var
+                    ,@(mapcar (lambda (pair) `(,(car pair) (code-char ,(cdr pair))))
+                              +double-quoted-escapes+)
+                    ,@more)))
+      (table-case e
+                  (#\x (code-char (parse-hex ys 2)))
+                  (#\u (code-char (parse-hex ys 4)))
+                  (#\U (code-char (parse-hex ys 8)))
+                  ((#\Newline #\Return)
+                   (when (and (char= e #\Return) (eql (ys-peek ys) #\Newline))
+                     (ys-next ys))
+                   :escaped-break)
+                  (t (fail-parse ys "unknown escape \\~A" e))))))
 
 (defun s-flow-folded (ys indent)
   "[74] s-flow-folded(n). Writes into ys-buf. Trailing s-space on the

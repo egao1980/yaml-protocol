@@ -840,3 +840,20 @@ same single."
     (ok (eq (gethash "c" raw) (gethash "d" raw))))
   (let ((v (decode (format nil "a: &y {k: 1}~%b: *y~%") :ordered t)))
     (ok (eq (cdr (assoc "a" v :test #'equal)) (cdr (assoc "b" v :test #'equal))))))
+
+;;; yaml-protocol#56: one escape table for reading and writing.
+(deftest double-quoted-escape-table
+  (loop for (letter . code) in yaml-protocol::+double-quoted-escapes+
+        for text = (format nil "\"a\\~Cb\"" letter)
+        do (ok (equal (format nil "a~Cb" (code-char code)) (decode text))
+               (format nil "\\~C" letter)))
+  (loop for (nil . code) in yaml-protocol::+double-quoted-escapes+
+        for s = (format nil "x~Cy" (code-char code))
+        do (ok (equal s (decode (encode s))) (format nil "round trip ~D" code))
+           (let ((json:*json-backend* nil))
+             (ok (equal s (decode (encode s :style :json)))
+                 (format nil "json round trip ~D" code))))
+  (ok (signals (decode "\"\\q\"") 'yaml-parse-error))
+  (ok (equal (string (code-char #x263A)) (decode "\"\\u263A\"")))
+  (ok (equal (string (code-char #x1F600)) (decode "\"\\U0001F600\"")))
+  (ok (equal "A" (decode "\"\\x41\""))))

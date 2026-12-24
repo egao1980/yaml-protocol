@@ -220,17 +220,28 @@
       ((%spelled-p s +false-spellings+) nil)
       (t s))))
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter +double-quoted-escapes+
+    '((#\0 . 0) (#\a . 7) (#\b . 8) (#\t . 9) (#\n . 10) (#\v . 11)
+      (#\f . 12) (#\r . 13) (#\e . 27) (#\" . 34) (#\/ . 47) (#\\ . 92)
+      (#\N . #x85) (#\_ . #xa0) (#\L . #x2028) (#\P . #x2029)
+      (#\Space . 32) (#\Tab . 9))
+    "[62] c-ns-esc-char: escape character → char code, for reading (the
+     parser's CASE is built from it) and writing (letters come first, so a
+     tab writes as \\t). \\x, \\u, \\U and the escaped break are code."))
+
+(defun %write-escape (c stream)
+  "Write C as its backslash escape from +DOUBLE-QUOTED-ESCAPES+."
+  (write-char #\\ stream)
+  (write-char (car (rassoc (char-code c) +double-quoted-escapes+)) stream))
+
 (defun %event-escape (s)
+  "S as yaml-test-suite event text: \\\\ \\0 \\b \\n \\r \\t escaped."
   (with-output-to-string (o)
     (loop for c across s
-          do (case c
-               (#\\ (write-string "\\\\" o))
-               (#\Nul (write-string "\\0" o))
-               (#\Backspace (write-string "\\b" o))
-               (#\Newline (write-string "\\n" o))
-               (#\Return (write-string "\\r" o))
-               (#\Tab (write-string "\\t" o))
-               (t (write-char c o))))))
+          do (if (member c '(#\\ #\Nul #\Backspace #\Newline #\Return #\Tab))
+                 (%write-escape c o)
+                 (write-char c o)))))
 
 (defun %style-char (style)
   (ecase style
