@@ -913,3 +913,37 @@ same single."
       "odd UTF-16")
   (let ((v (decode "k: [1, \"ü\"]")))
     (ok (%lisp= v (decode (encode-to-octets v))))))
+
+;;; yaml-protocol#51: json-protocol's mapping, not private copies.
+(deftest json-protocol-mapping-shared
+  (let ((json:*json-backend* nil))
+    (ok (signals (encode #\a) 'yaml-unsupported-value-error))
+    (ok (signals (encode #\a) 'json:json-unsupported-value-error))
+    (ok (equal #\a (handler-case (encode #\a)
+                     (yaml-unsupported-value-error (e) (json:json-error-datum e)))))
+    (flet ((with-a (style)
+             (handler-bind ((yaml-unsupported-value-error
+                              (lambda (e) (declare (ignore e)) (use-value "a"))))
+               (encode (vector 1 #\a) :style style))))
+      (ok (equal (format nil "- 1~%- a~%") (with-a :block)))
+      (ok (equal "[1,\"a\"]" (with-a :json))))
+    ;; Symbol keys: the same text in :block and :json (json-member-name).
+    (let ((h (make-hash-table)))
+      (setf (gethash :foo-bar h) 1 (gethash 2 h) 2)
+      (ok (equal (format nil "\"2\": 2~%foo-bar: 1~%") (encode h)))
+      (ok (equal "{\"2\":2,\"foo-bar\":1}" (encode h :style :json))))
+    (ok (equal (format nil "foo-bar: 1~%") (encode '((:foo-bar . 1)))))
+    (ok (equal "{\"foo-bar\":1}" (encode '((:foo-bar . 1)) :style :json)))
+    ;; An alist with an integer key is a list (json-kind :array) in both.
+    (ok (%lisp= (decode (encode '((1 . "a")))) (decode (encode '((1 . "a")) :style :json))))
+    ;; Keys sort by code point.
+    (let ((h (make-hash-table :test #'equal)))
+      (setf (gethash (string (code-char #x1F600)) h) 1
+            (gethash (string (code-char #xFF5E)) h) 2)
+      (ok (equal (list (string (code-char #xFF5E)) (string (code-char #x1F600)))
+                 (mapcar #'car (yaml-protocol::%map-entries h #'yaml-protocol::%json-key)))))
+    (ok (equal (format nil "- .nan~%- .inf~%- -.inf~%")
+               (float-features:with-float-traps-masked t
+                 (encode (vector float-features:double-float-nan
+                                 float-features:double-float-positive-infinity
+                                 float-features:double-float-negative-infinity)))))))

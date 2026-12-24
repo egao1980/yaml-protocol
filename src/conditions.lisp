@@ -40,6 +40,12 @@ keyword) to pass instead.")
 USE-VALUE takes a backend for this call; STORE-VALUE installs one (by default
 the native backend) in *YAML-BACKEND*."))
 
+(define-condition yaml-unsupported-value-error
+    (yaml-encode-error json-protocol:json-unsupported-value-error) ()
+  (:documentation "ENCODE met a value outside the YAML mapping (a character, a
+structure, ...). Also a JSON-UNSUPPORTED-VALUE-ERROR: JSON-ERROR-DATUM is the
+value. Restart USE-VALUE gives the value to write in its place."))
+
 (define-condition yaml-parse-limit-error (yaml-parse-error json-protocol:json-parse-limit-error) ()
   (:documentation "Input nests collections deeper than *YAML-MAX-DEPTH*. Also a
 JSON-PARSE-LIMIT-ERROR: LIMIT is :MAX-DEPTH, VALUE the limit in force."))

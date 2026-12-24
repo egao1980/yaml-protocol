@@ -236,18 +236,19 @@ collection on the next lines at INDENT."
         (not (or (stringp content) (not (%container-p content))))
         (and (%container-p k) t))))
 
-(defun %key< (a b)
-  "Scalar keys sorted by text, then `? ' keys in table order."
-  (let ((ca (%complex-key-p a)) (cb (%complex-key-p b)))
-    (cond ((and (not ca) (not cb))
-           (string< (%key-text a) (%key-text b)))
-          (t (and (not ca) cb)))))
+(defun %block-sort-key (k)
+  "Hash-table keys in block output: scalar keys by text, `? ' keys last."
+  (unless (%complex-key-p k)
+    (%key-text k)))
 
 (defun %key-text (k)
+  "A scalar key's text, the same as :json writes it (JSON-MEMBER-NAME for
+   symbols and integers; float keys keep their YAML text)."
   (multiple-value-bind (tag content) (%tag-view k)
     (cond ((and tag (stringp content)) content)
           ((stringp k) k)
           ((numberp k) (%number-text k))
+          ((symbolp k) (json-protocol:json-member-name k))
           (t (princ-to-string k)))))
 
 (defun %write-key (k stream)
@@ -426,7 +427,7 @@ both read these, so :json output stays valid JSON."
      (%write-anchor value stream indent)
      (if (zerop (%map-count value))
          (write-string "{}" stream)
-         (let ((entries (%map-entries value #'%key<)))
+         (let ((entries (%map-entries value #'%block-sort-key)))
            (loop for (k . v) in entries
                  for i from 0
                  do (unless (and first (zerop i))
@@ -474,15 +475,10 @@ both read these, so :json output stays valid JSON."
          (emit-block item stream (+ indent 2) :first t)
          (incf i))))
     (t
-     (error 'yaml-encode-error
-            :message (format nil "cannot encode ~S as YAML" value)))))
+     (emit-block (%unsupported-value value) stream indent :first first))))
 
 (defun %json-key (k)
-  (multiple-value-bind (tag content) (%tag-view k)
-    (cond ((and tag (stringp content)) content)
-          ((stringp k) k)
-          ((numberp k) (%number-text k))
-          (t (string-downcase (string k))))))
+  (%key-text k))
 
 (defun emit-json (value stream &optional (visiting (make-hash-table :test #'eq)))
   "JSON-schema YAML (flow). No anchors, no tags (a tagged node writes its
@@ -510,8 +506,7 @@ content). Cycle → yaml-encode-error."
      (%write-float value stream :non-finite :error))
     ((%map-p value)
      (write-char #\{ stream)
-     (let ((entries (%map-entries value (lambda (a b)
-                                          (string< (%json-key a) (%json-key b))))))
+     (let ((entries (%map-entries value #'%json-key)))
        (loop for (k . v) in entries
              for i from 0
              do (unless (zerop i)
@@ -537,7 +532,6 @@ content). Cycle → yaml-encode-error."
          (incf i)))
      (write-char #\] stream))
     (t
-     (error 'yaml-encode-error
-            :message (format nil "cannot encode ~S as YAML" value))))
+     (emit-json (%unsupported-value value) stream visiting)))
   (when (%container-p value)
     (remhash value visiting)))

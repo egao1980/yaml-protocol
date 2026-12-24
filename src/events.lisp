@@ -314,11 +314,16 @@
                    (write-char #\Newline o))
              events))))
 
-(defun %float-nan-p (x)
-  (float-features:float-nan-p x))
-
-(defun %float-infinite-p (x)
-  (float-features:float-infinity-p x))
+(defun %unsupported-value (value)
+  "Signal YAML-UNSUPPORTED-VALUE-ERROR for VALUE; USE-VALUE returns a stand-in."
+  (restart-case
+      (error 'yaml-unsupported-value-error
+             :datum value
+             :message (format nil "cannot encode ~S as YAML" value))
+    (use-value (replacement)
+      :report "Write another value in its place."
+      :interactive (lambda () (list (eval (read *query-io*))))
+      replacement)))
 
 (defun %write-float (x stream &key (non-finite :yaml))
   "Write X so the Core schema reads it back as a float: shortest digits
@@ -326,29 +331,31 @@ for its own format (a SINGLE-FLOAT prints as 1.5, not 1.5f0;
 yaml-protocol#10), always a `.', and a signed exponent (1.0e+20, which
 YAML 1.1 readers need).  Infinities and NaN are .inf / -.inf / .nan;
 NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
-  (cond
-    ((or (%float-nan-p x) (%float-infinite-p x))
-     (when (eq non-finite :error)
-       (error 'yaml-encode-error
-              :message (format nil "cannot encode ~A as JSON"
-                               (if (%float-nan-p x) "NaN" "infinity"))))
-     (write-string (cond ((%float-nan-p x) ".nan")
-                         ((plusp x) ".inf")
-                         (t "-.inf"))
-                   stream))
-    (t
-     (let* ((text (let ((*read-default-float-format* (type-of x))
-                        (*print-readably* nil))
-                    (princ-to-string x)))
-            (e (position-if #'alpha-char-p text)))
-       (cond
-         ((null e) (write-string text stream))
-         (t
-          (write-string text stream :end e)
-          (write-char #\e stream)
-          (when (digit-char-p (char text (1+ e)))
-            (write-char #\+ stream))
-          (write-string text stream :start (1+ e))))))))
+  (let ((special (json-protocol:float-special x)))
+    (cond
+      (special
+       (when (eq non-finite :error)
+         (error 'yaml-encode-error
+                :message (format nil "cannot encode ~A as JSON"
+                                 (if (eq special :nan) "NaN" "infinity"))))
+       (write-string (ecase special
+                       (:nan ".nan")
+                       (:infinity ".inf")
+                       (:-infinity "-.inf"))
+                     stream))
+      (t
+       (let* ((text (let ((*read-default-float-format* (type-of x))
+                          (*print-readably* nil))
+                      (princ-to-string x)))
+              (e (position-if #'alpha-char-p text)))
+         (cond
+           ((null e) (write-string text stream))
+           (t
+            (write-string text stream :end e)
+            (write-char #\e stream)
+            (when (digit-char-p (char text (1+ e)))
+              (write-char #\+ stream))
+            (write-string text stream :start (1+ e)))))))))
 
 (defun %write-integer (n stream)
   "N in base 10 with no radix marker, whatever printer variables the caller
