@@ -110,13 +110,16 @@ or NIL for no limit (deep input then exhausts the control stack).")
     (values line (max 0 (- end line-start)))))
 
 (defun mark-parse-error (condition text position)
-  "Fill CONDITION's POSITION, LINE and COLUMN from POSITION in TEXT unless it
-   has them already."
+  "Fill CONDITION's POSITION from POSITION unless it has one, then its LINE
+   and COLUMN from that position in TEXT (when TEXT is given and the line is
+   not known yet)."
   (unless (yaml-parse-error-position condition)
-    (multiple-value-bind (line column) (text-mark text position)
-      (setf (yaml-parse-error-position condition) position
-            (yaml-parse-error-line condition) line
-            (yaml-parse-error-column condition) column)))
+    (setf (yaml-parse-error-position condition) position))
+  (let ((at (yaml-parse-error-position condition)))
+    (when (and text at (null (yaml-parse-error-line condition)))
+      (multiple-value-bind (line column) (text-mark text at)
+        (setf (yaml-parse-error-line condition) line
+              (yaml-parse-error-column condition) column))))
   condition)
 
 (defun yaml-error-message (condition)
