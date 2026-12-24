@@ -229,6 +229,27 @@
           (ok (equal want a) (format nil "decode ~S ordered ~A" text ordered))
           (ok (equal want b) (format nil "compose ~S ordered ~A" text ordered)))))))
 
+;;; yaml-protocol#38: numbers do not depend on the caller's printer.
+(deftest numbers-ignore-ambient-printer
+  (let ((keys (decode (format nil "1.5: a~%.inf: c~%1e3: d~%0x1F: e~%255: f~%"))))
+    (ok (equal '(".inf" "1.5" "1000.0" "255" "31")
+               (sort (loop for k being the hash-keys of keys collect k) #'string<))))
+  (flet ((both (thunk)
+           (let ((want (with-standard-io-syntax (funcall thunk))))
+             (ok (equal want (let ((*print-base* 16)) (funcall thunk))))
+             (ok (equal want (let ((*print-base* 2) (*print-radix* t)) (funcall thunk))))
+             (ok (equal want (let ((*read-default-float-format* 'double-float))
+                               (funcall thunk)))))))
+    (both (lambda () (encode 255)))
+    (both (lambda () (encode #(5 10))))
+    (both (lambda () (encode #(5 10) :style :json)))
+    (both (lambda () (encode '((1 . "a") (1.5d0 . "b")))))
+    (both (lambda () (let ((h (decode "255: a")))
+                       (loop for k being the hash-keys of h collect k)))))
+  (ok (equal (format nil "255~%") (let ((*print-base* 16)) (encode 255))))
+  (ok (equal '("255") (let ((*print-base* 16))
+                        (loop for k being the hash-keys of (decode "255: a") collect k)))))
+
 (defclass %yaml-person ()
   ((name :initarg :name :reader %person-name)
    (age :initarg :age :reader %person-age)))

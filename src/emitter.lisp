@@ -250,6 +250,7 @@ collection on the next lines at INDENT."
   (multiple-value-bind (tag content) (%tag-view k)
     (cond ((and tag (stringp content)) content)
           ((stringp k) k)
+          ((numberp k) (%number-text k))
           (t (princ-to-string k)))))
 
 (defun %write-key (k stream)
@@ -268,7 +269,7 @@ collection on the next lines at INDENT."
        (write-char #\Space stream)
        (emit-block content stream 0 :first t))
       (t
-       (let ((ks (if (stringp k) k (princ-to-string k))))
+       (let ((ks (%key-text k)))
          (if (%safe-plain-p ks)
              (write-string ks stream)
              (%emit-quoted ks stream)))))))
@@ -394,42 +395,6 @@ and JSON both read, so :json output stays valid JSON."
                     (write-char c stream)))))
   (write-char #\" stream))
 
-(defun %float-nan-p (x)
-  (float-features:float-nan-p x))
-
-(defun %float-infinite-p (x)
-  (float-features:float-infinity-p x))
-
-(defun %write-float (x stream &key (non-finite :yaml))
-  "Write X so the Core schema reads it back as a float: shortest digits
-for its own format (a SINGLE-FLOAT prints as 1.5, not 1.5f0;
-yaml-protocol#10), always a `.', and a signed exponent (1.0e+20, which
-YAML 1.1 readers need).  Infinities and NaN are .inf / -.inf / .nan;
-NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
-  (cond
-    ((or (%float-nan-p x) (%float-infinite-p x))
-     (when (eq non-finite :error)
-       (error 'yaml-encode-error
-              :message (format nil "cannot encode ~A as JSON"
-                               (if (%float-nan-p x) "NaN" "infinity"))))
-     (write-string (cond ((%float-nan-p x) ".nan")
-                         ((plusp x) ".inf")
-                         (t "-.inf"))
-                   stream))
-    (t
-     (let* ((text (let ((*read-default-float-format* (type-of x))
-                        (*print-readably* nil))
-                    (princ-to-string x)))
-            (e (position-if #'alpha-char-p text)))
-       (cond
-         ((null e) (write-string text stream))
-         (t
-          (write-string text stream :end e)
-          (write-char #\e stream)
-          (when (digit-char-p (char text (1+ e)))
-            (write-char #\+ stream))
-          (write-string text stream :start (1+ e))))))))
-
 (defun %indent (stream n)
   (dotimes (i n)
     (write-char #\Space stream)))
@@ -473,7 +438,7 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
          (write-string value stream)
          (%emit-quoted value stream)))
     ((integerp value)
-     (princ value stream))
+     (%write-integer value stream))
     ((floatp value)
      (%write-float value stream))
     ((%map-p value)
@@ -546,6 +511,7 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
   (multiple-value-bind (tag content) (%tag-view k)
     (cond ((and tag (stringp content)) content)
           ((stringp k) k)
+          ((numberp k) (%number-text k))
           (t (string-downcase (string k))))))
 
 (defun emit-json (value stream &optional (visiting (make-hash-table :test #'eq)))
@@ -569,7 +535,7 @@ content). Cycle → yaml-encode-error."
     ((stringp value)
      (%emit-quoted value stream))
     ((integerp value)
-     (princ value stream))
+     (%write-integer value stream))
     ((floatp value)
      (%write-float value stream :non-finite :error))
     ((%map-p value)

@@ -337,13 +337,65 @@
                    (write-char #\Newline o))
              events))))
 
+(defun %float-nan-p (x)
+  (float-features:float-nan-p x))
+
+(defun %float-infinite-p (x)
+  (float-features:float-infinity-p x))
+
+(defun %write-float (x stream &key (non-finite :yaml))
+  "Write X so the Core schema reads it back as a float: shortest digits
+for its own format (a SINGLE-FLOAT prints as 1.5, not 1.5f0;
+yaml-protocol#10), always a `.', and a signed exponent (1.0e+20, which
+YAML 1.1 readers need).  Infinities and NaN are .inf / -.inf / .nan;
+NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
+  (cond
+    ((or (%float-nan-p x) (%float-infinite-p x))
+     (when (eq non-finite :error)
+       (error 'yaml-encode-error
+              :message (format nil "cannot encode ~A as JSON"
+                               (if (%float-nan-p x) "NaN" "infinity"))))
+     (write-string (cond ((%float-nan-p x) ".nan")
+                         ((plusp x) ".inf")
+                         (t "-.inf"))
+                   stream))
+    (t
+     (let* ((text (let ((*read-default-float-format* (type-of x))
+                        (*print-readably* nil))
+                    (princ-to-string x)))
+            (e (position-if #'alpha-char-p text)))
+       (cond
+         ((null e) (write-string text stream))
+         (t
+          (write-string text stream :end e)
+          (write-char #\e stream)
+          (when (digit-char-p (char text (1+ e)))
+            (write-char #\+ stream))
+          (write-string text stream :start (1+ e))))))))
+
+(defun %write-integer (n stream)
+  "N in base 10 with no radix marker, whatever printer variables the caller
+   bound (yaml-protocol#38)."
+  (write n :stream stream :base 10 :radix nil :readably nil))
+
+(defun %number-text (n)
+  "N as encode writes it: base-10 integers, floats as %WRITE-FLOAT
+   (1.5, .inf, 1000.0), so a key reads back as the same number."
+  (with-output-to-string (s)
+    (if (floatp n)
+        (%write-float n s)
+        (%write-integer n s))))
+
 (defun stringify-key (key)
+  "A scalar mapping key as its string: the Core schema text of the resolved
+   value, so `0x1F' becomes \"31\" and `1e3' becomes \"1000.0\" (the source
+   spelling is not kept)."
   (cond
     ((stringp key) key)
     ((eq key :null) "null")
     ((eq key t) "true")
     ((null key) "false")
-    ((numberp key) (princ-to-string key))
+    ((numberp key) (%number-text key))
     (t key)))
 
 (defun merge-mapping (dest src)
