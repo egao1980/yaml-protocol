@@ -71,6 +71,19 @@
   (ok (= 255 (decode "0xff")))
   (ok (= 8 (decode "0o10"))))
 
+;;; yaml-protocol#39: Core schema int is [-+]?[0-9]+ | 0o[0-7]+ | 0x[0-9a-fA-F]+.
+(deftest core-schema-integers
+  (loop for (text want) in '(("0X1F" "0X1F") ("0O17" "0O17")
+                             ("-0x1F" "-0x1F") ("+0x1F" "+0x1F")
+                             ("-0o17" "-0o17") ("+0o17" "+0o17")
+                             ("007" 7) ("-007" -7) ("+007" 7) ("00" 0)
+                             ("0" 0) ("-0" 0) ("+12" 12)
+                             ("0o17" 15) ("0x1F" 31) ("0x" "0x") ("0o" "0o")
+                             ("0x1G" "0x1G") ("0o8" "0o8"))
+        do (ok (equal want (decode text)) text))
+  (dolist (s '("0X1F" "0O17" "-0x1F" "+0x1F" "007" "-007"))
+    (ok (equal s (decode (encode s))) s)))
+
 (deftest yaml-quoted
   (ok (string= "a:b" (decode "\"a:b\"")))
   (ok (string= "it's" (decode "'it''s'")))
