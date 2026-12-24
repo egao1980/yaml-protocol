@@ -477,61 +477,30 @@ both read these, so :json output stays valid JSON."
     (t
      (emit-block (%unsupported-value value) stream indent :first first))))
 
-(defun %json-key (k)
-  (%key-text k))
-
-(defun emit-json (value stream &optional (visiting (make-hash-table :test #'eq)))
-  "JSON-schema YAML (flow). No anchors, no tags (a tagged node writes its
-content). Cycle → yaml-encode-error."
+(defun %json-view (value)
+  "VALUE as json-protocol writes it for :json: a tagged node as its content,
+a mapping as an alist of (key text . value) in emit order (an empty one as
+an empty hash-table), a sequence as a vector. Anything else outside the YAML
+mapping goes through %UNSUPPORTED-VALUE. No cycle check: the caller rejects
+cycles first."
   (multiple-value-bind (tag content) (%tag-view value)
     (when tag
-      (return-from emit-json (emit-json content stream visiting))))
-  (when (%container-p value)
-    (when (gethash value visiting)
-      (error 'yaml-encode-error
-             :message "cycle cannot be encoded as :json (no anchors)"))
-    (setf (gethash value visiting) t))
+      (return-from %json-view (%json-view content))))
   (cond
-    ((eq value :null)
-     (write-string "null" stream))
-    ((eq value t)
-     (write-string "true" stream))
-    ((null value)
-     (write-string "false" stream))
-    ((stringp value)
-     (%emit-quoted value stream))
-    ((integerp value)
-     (%write-integer value stream))
-    ((floatp value)
-     (%write-float value stream :non-finite :error))
+    ((or (eq value :null) (eq value t) (null value)
+         (stringp value) (integerp value) (floatp value))
+     value)
     ((%map-p value)
-     (write-char #\{ stream)
-     (let ((entries (%map-entries value #'%json-key)))
-       (loop for (k . v) in entries
-             for i from 0
-             do (unless (zerop i)
-                  (write-char #\, stream))
-                (%emit-quoted (%json-key k) stream)
-                (write-char #\: stream)
-                (emit-json v stream visiting)))
-     (write-char #\} stream))
+     (if (zerop (%map-count value))
+         (make-hash-table :test #'equal)
+         (loop for (k . v) in (%map-entries value #'%key-text)
+               collect (cons (%key-text k) (%json-view v)))))
     ((typep value 'yaml-sequence)
-     (write-char #\[ stream)
-     (loop for i from 0 below (length value)
-           do (unless (zerop i)
-                (write-char #\, stream))
-              (emit-json (aref value i) stream visiting))
-     (write-char #\] stream))
+     (map 'vector #'%json-view value))
     ((consp value)
-     (write-char #\[ stream)
-     (let ((i 0))
+     (let ((items '()))
        (do-list-items (item value)
-         (unless (zerop i)
-           (write-char #\, stream))
-         (emit-json item stream visiting)
-         (incf i)))
-     (write-char #\] stream))
+         (push (%json-view item) items))
+       (coerce (nreverse items) 'vector)))
     (t
-     (emit-json (%unsupported-value value) stream visiting)))
-  (when (%container-p value)
-    (remhash value visiting)))
+     (%json-view (%unsupported-value value)))))

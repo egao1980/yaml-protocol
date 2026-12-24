@@ -1,9 +1,9 @@
 (defsystem "yaml-protocol"
-  :version "0.13.0"
+  :version "0.14.0"
   :description "CLOS YAML 1.2 event parser/composer; extends json-protocol (JSON ⊂ YAML); implements serdes-protocol :yaml"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "encoding-protocol" "0.3.0") (:version "json-protocol" "0.16.0") (:version "serdes-protocol" "0.6.0") "float-features")
+  :depends-on ((:version "encoding-protocol" "0.3.0") (:version "json-protocol" "0.17.0") (:version "serdes-protocol" "0.6.0") "float-features")
   ;; Own GHCR repo. Without this, discover can put json-backend-jzon first and
   ;; the owning-repo token 403s pushing that package.
   :properties (:cl-repo (:provides ("yaml-protocol")

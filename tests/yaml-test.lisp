@@ -545,11 +545,13 @@ same single."
     (ok (null (nth-value 1 (gethash "<<" (gethash "m" h)))))))
 
 (deftest encode-json-style-floats
-  "Native :json style uses the same float digits; no NaN / infinity."
-  (let ((json:*json-backend* nil))
-    (ok (string= "[1.5,0.1,1.0e+20]" (encode (vector 1.5f0 0.1d0 1d20) :style :json)))
-    (ok (signals (encode (vector float-features:double-float-positive-infinity) :style :json)
-          'yaml-encode-error))))
+  ":json style writes floats as json-protocol does (1.0e20, no `+'); no NaN /
+infinity, whatever *JSON-BACKEND* is."
+  (dolist (backend (list nil (json-backend-jzon:make-jzon-backend)))
+    (let ((json:*json-backend* backend))
+      (ok (string= "[1.5,0.1,1.0e20]" (encode (vector 1.5f0 0.1d0 1d20) :style :json)))
+      (ok (signals (encode (vector float-features:double-float-positive-infinity) :style :json)
+                   'yaml-encode-error)))))
 
 ;;; PyYAML cross-check.  tests/fixtures/pyyaml-crosscheck.yaml is this
 ;;; encoder's output for *PYYAML-VALUES*, checked with PyYAML 6.0.4:
@@ -941,7 +943,7 @@ same single."
       (setf (gethash (string (code-char #x1F600)) h) 1
             (gethash (string (code-char #xFF5E)) h) 2)
       (ok (equal (list (string (code-char #xFF5E)) (string (code-char #x1F600)))
-                 (mapcar #'car (yaml-protocol::%map-entries h #'yaml-protocol::%json-key)))))
+                 (mapcar #'car (yaml-protocol::%map-entries h #'yaml-protocol::%key-text)))))
     (ok (equal (format nil "- .nan~%- .inf~%- -.inf~%")
                (float-features:with-float-traps-masked t
                  (encode (vector float-features:double-float-nan
@@ -976,6 +978,29 @@ same single."
     (ok (= 1 (gethash "a" (gethash "c" (decode (format nil "b: &m {a: 0}~%c:~%  <<: *m~%  a: 1~%")
                                                :duplicate-keys :error))))
         "a key repeated through << does not signal")))
+
+;;; yaml-protocol#34: the JSON fast path and :json style are json-protocol's.
+(deftest json-fast-path-is-json-protocol
+  (dolist (backend (list nil (json-backend-jzon:make-jzon-backend)))
+    (let ((json:*json-backend* backend))
+      ;; An integer -0 is YAML's 0; a float -0.0 stays negative zero.
+      (ok (equalp #(0 1) (decode "[-0, 1]")))
+      (ok (eql 0 (decode "-0")))
+      (let ((v (decode "[-0.0, \"item-0 \"]")))
+        (ok (eql -0.0d0 (aref v 0)))
+        (ok (equal "item-0 " (aref v 1))))
+      ;; A BOM before a JSON text.
+      (ok (equalp #(1) (decode (format nil "~C[1]" (code-char #xfeff)))))
+      ;; A \u surrogate pair is one character.
+      (ok (equal (string (code-char #x1F600)) (aref (decode "[\"\\ud83d\\ude00\"]") 0)))
+      ;; :ordered keeps a JSON object's key order.
+      (ok (equal '("b" "a") (mapcar #'car (decode "{\"b\": 1, \"a\": 2}" :ordered t))))
+      ;; Too deep for the fast path: the YAML limit error.
+      (ok (signals (let ((*yaml-max-depth* 2)) (decode "[[[1]]]"))
+                   'yaml-parse-limit-error))
+      ;; :json output does not depend on the backend.
+      (ok (equal "{\"a\":[1,2.5,\"é\",null,true,false]}"
+                 (encode '(("a" . (1 2.5d0 "é" :null t nil))) :style :json))))))
 
 (deftest duplicate-key-error-position
   "The error names the repeated key's line and column (yaml-protocol#61)."

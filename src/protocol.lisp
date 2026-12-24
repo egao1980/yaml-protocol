@@ -222,10 +222,17 @@
        (when (graph-cyclic-p value)
          (error 'yaml-encode-error
                 :message "cycle cannot be encoded as :json (no anchors)"))
-       ;; Optional: reuse a loaded JSON backend. Not required.
-       (if json-protocol:*json-backend*
-           (json-protocol:encode value :stream stream)
-           (%emit value stream #'emit-json)))
+       (%emit value stream
+              (lambda (value stream)
+                ;; json-protocol's own encode errors (a float with no JSON text)
+                ;; reach the caller as YAML-ENCODE-ERROR, the cause kept.
+                (handler-bind ((json-protocol:json-encode-error
+                                 (lambda (e)
+                                   (unless (typep e 'yaml-error)
+                                     (error 'yaml-encode-error
+                                            :cause e
+                                            :message (json-protocol:json-error-message e))))))
+                  (json-protocol:encode (%json-view value) :stream stream)))))
       (:block
        ;; yaml-protocol#11: a block document ends with one newline, as
        ;; PyYAML's dump does (yamllint new-line-at-end-of-file).
