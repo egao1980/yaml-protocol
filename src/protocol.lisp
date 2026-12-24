@@ -49,14 +49,47 @@
           :report "Install the native YAML backend in *YAML-BACKEND*."
           (setf *yaml-backend* backend)))))
 
+(defun %octets-encoding (octets)
+  "The encoding of YAML OCTETS (YAML 1.2.2 5.2): from the byte order mark, or
+   else from where the first character's null bytes are. Default :UTF-8."
+  (let ((n (length octets)))
+    (flet ((b (i) (if (< i n) (aref octets i) -1)))
+      (cond ((and (= (b 0) 0) (= (b 1) 0) (= (b 2) #xfe) (= (b 3) #xff)) :utf-32be)
+            ((and (= (b 0) #xff) (= (b 1) #xfe) (= (b 2) 0) (= (b 3) 0)) :utf-32le)
+            ((and (= (b 0) #xfe) (= (b 1) #xff)) :utf-16be)
+            ((and (= (b 0) #xff) (= (b 1) #xfe)) :utf-16le)
+            ((and (= (b 0) 0) (= (b 1) 0) (= (b 2) 0) (plusp (b 3))) :utf-32be)
+            ((and (plusp (b 0)) (= (b 1) 0) (= (b 2) 0) (= (b 3) 0)) :utf-32le)
+            ((and (= (b 0) 0) (plusp (b 1))) :utf-16be)
+            ((and (plusp (b 0)) (= (b 1) 0)) :utf-16le)
+            (t :utf-8)))))
+
+(defun %octets-string (octets)
+  (encoding-protocol:decode octets :encoding (%octets-encoding octets)))
+
 (defun %source-string (source)
-  "SOURCE (string, UTF-8 octets or character stream) as a string. Bad UTF-8
-   or a stream error is a YAML-PARSE-ERROR (the JSON one as its cause)."
-  (handler-case (json-protocol:source-text source)
-    (json-protocol:json-parse-error (e)
-      (error 'yaml-parse-error
-             :message (format nil "YAML source: ~A" (json-protocol:json-error-message e))
-             :cause e))))
+  "SOURCE as a string: a string, a character stream, or octets in UTF-8,
+   UTF-16 or UTF-32 (%OCTETS-ENCODING). Undecodable input or another type of
+   SOURCE is a YAML-PARSE-ERROR."
+  (flet ((fail (cause fmt &rest args)
+           (error 'yaml-parse-error
+                  :message (format nil "YAML source: ~?" fmt args)
+                  :cause cause)))
+    (handler-case
+        (typecase source
+          ((or string stream) (json-protocol:source-text source))
+          ((vector (unsigned-byte 8)) (%octets-string source))
+          (vector
+           (if (every (lambda (x) (typep x '(unsigned-byte 8))) source)
+               (%octets-string (coerce source '(vector (unsigned-byte 8))))
+               (fail nil "a vector that is not all octets")))
+          (t (fail nil "~S is not a string, octet vector or character stream"
+                   (type-of source))))
+      (yaml-parse-error (e) (error e))
+      (json-protocol:json-parse-error (e)
+        (fail e "~A" (json-protocol:json-error-message e)))
+      (encoding-protocol:encoding-error (e)
+        (fail e "~A" e)))))
 
 (defclass native-yaml-backend (yaml-backend) ()
   (:documentation "Built-in YAML 1.2 parser/emitter (JSON-compatible Core schema)."))

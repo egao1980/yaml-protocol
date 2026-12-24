@@ -432,9 +432,10 @@
 ;;;; ch. 6.8–6.9 Node Properties / Alias
 
 (defun c-byte-order-mark (ys)
-  "[3] c-byte-order-mark ::= #xFEFF"
-  (when (eql (ys-peek ys) #\ufeff)
-    (ys-next ys)))
+  "[3] c-byte-order-mark ::= #xFEFF. Not part of the line: the column stays 0."
+  (when (eql (ys-peek ys) (code-char #xfeff))
+    (ys-next ys)
+    (setf (ys-col ys) 0)))
 
 (defun parse-hex (ys n)
   (let ((acc 0))

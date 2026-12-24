@@ -883,3 +883,33 @@ same single."
       (ok (hash-table-p (serdes-protocol:stream-decode-value in)))
       (ok (equal "b" (serdes-protocol:stream-decode-value in)))
       (ok (eq :eof (serdes-protocol:stream-decode-value in))))))
+
+;;; yaml-protocol#57: UTF-8, UTF-16 and UTF-32 octets, with or without BOM.
+(defun %utf-octets (string encoding bom)
+  (let ((codes (map 'list #'char-code string))
+        (out '()))
+    (when bom (push #xfeff codes))
+    (dolist (c codes)
+      (ecase encoding
+        (:utf-8 (setf out (revappend (coerce (encoding-protocol:encode (string (code-char c))) 'list) out)))
+        (:utf-16le (push (ldb (byte 8 0) c) out) (push (ldb (byte 8 8) c) out))
+        (:utf-16be (push (ldb (byte 8 8) c) out) (push (ldb (byte 8 0) c) out))
+        (:utf-32le (dotimes (i 4) (push (ldb (byte 8 (* 8 i)) c) out)))
+        (:utf-32be (loop for i from 3 downto 0 do (push (ldb (byte 8 (* 8 i)) c) out)))))
+    (coerce (nreverse out) '(vector (unsigned-byte 8)))))
+
+(deftest octets-in-every-utf
+  (let ((text (format nil "a: 1~%b: [x, é]~%")))
+    (dolist (enc '(:utf-8 :utf-16le :utf-16be :utf-32le :utf-32be))
+      (dolist (bom '(nil t))
+        (ok (%lisp= (decode text) (decode (%utf-octets text enc bom)))
+            (format nil "~A~:[~; with BOM~]" enc bom)))))
+  (ok (= 1 (gethash "a" (decode (vector 97 58 32 49)))) "a simple-vector of octets")
+  (ok (= 2 (gethash "b" (decode (format nil "~Ca: 1~%b: 2~%" (code-char #xfeff)))))
+      "a BOM does not shift the first line's indentation")
+  (ok (signals (decode 42) 'yaml-parse-error))
+  (ok (signals (decode (vector 97 300)) 'yaml-parse-error))
+  (ok (signals (decode (coerce #(#xff #xfe 97) '(vector (unsigned-byte 8)))) 'yaml-parse-error)
+      "odd UTF-16")
+  (let ((v (decode "k: [1, \"ü\"]")))
+    (ok (%lisp= v (decode (encode-to-octets v))))))
