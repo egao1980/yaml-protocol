@@ -563,7 +563,7 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
    Aliases are EQ to the anchored object. Collections are registered
    before they are filled so cycles work. ALL true → vector of documents.
    → (values TYPED RAW), as DECODE (TAGS: the tag registry, ORDERED:
-   FSET:REPLAY-MAPs in key order)."
+   mappings as alists in key order)."
   (let ((*key-order* (and ordered (make-hash-table :test #'eq))))
     (%compose-events events all tags)))
 

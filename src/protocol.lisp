@@ -23,7 +23,8 @@
    ALL true → vector of documents.
    OBJECT-CLASS is post-compose (see INITIALIZE-OBJECT).
    → (values TYPED RAW); TAGS is the tag registry (src/tags.lisp).
-   ORDERED true → mappings are FSET:REPLAY-MAPs in document key order."))
+   ORDERED true → mappings are alists in document key order (an empty
+   mapping stays an empty hash-table)."))
 
 (defun null-p (object)
   (json-protocol:null-p object))
@@ -186,8 +187,8 @@
    → (values TYPED RAW). TYPED keeps non-core tags (YAML-TAGGED, or the
    object a decode handler in TAGS builds); RAW is the tag-free JSON graph,
    EQ to TYPED when the document has no such tag.
-   ORDERED true → mappings are FSET:REPLAY-MAPs in document key order
-   (encode writes them in that order)."
+   ORDERED true → mappings are alists in document key order (encode writes
+   them in that order); an empty mapping stays an empty hash-table."
   (unless *yaml-backend*
     (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
   (backend-decode *yaml-backend* source :object-class object-class :tags tags

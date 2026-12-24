@@ -130,7 +130,8 @@ SORT-HASH-TABLES (a predicate on keys) when given."
               (push (cons k (cdr pair)) pairs)))))))
 
 (defun ordered-documents (docs)
-  "DOCS (a list) with their mappings as replay-maps, when *KEY-ORDER* is on."
+  "DOCS (a list) with their mappings as alists in document key order, when
+   *KEY-ORDER* is on. An empty mapping stays an empty hash-table."
   (if *key-order*
       (mapcar (lambda (doc) (%to-ordered doc (make-hash-table :test #'eq))) docs)
       docs))
