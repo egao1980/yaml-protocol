@@ -1,5 +1,5 @@
 (defsystem "yaml-protocol"
-  :version "0.10.0"
+  :version "0.11.0"
   :description "CLOS YAML 1.2 event parser/composer; extends json-protocol (JSON ⊂ YAML); implements serdes-protocol :yaml"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -19,7 +19,8 @@
                (:file "parser")
                (:file "emitter")
                (:file "protocol")
-               (:file "serdes"))
+               (:file "serdes")
+               (:file "serdes-events"))
   :in-order-to ((test-op (test-op "yaml-protocol/tests"))))
 
 (defsystem "yaml-protocol/tests"

@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.10.0** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.11.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -41,6 +41,10 @@ Loading registers the serdes format `:yaml`; it does not change `serdes-protocol
 - A lone CR ends a line (#58).
 - `encode` of a value outside the mapping signals `yaml-unsupported-value-error` (also `json-protocol:json-unsupported-value-error`) with `use-value`. Symbol keys write the same text in `:block` and `:json` (`json-member-name`); hash-table keys sort by code point (#51).
 
+0.11.0:
+
+- serdes event parser for `:yaml`: `serdes-protocol:map-events` / `with-event-parser` give the same events as `:json` (#47). See [serdes events](#serdes-events).
+
 ## Events
 
 `parse-events` is the parser. It returns packed `yaml-events` (stride-7 slots, not a vector of structs). Suite DSL kinds are `+STR` / `+DOC` / `+MAP` / `+SEQ` / `=VAL` / `=ALI` / …. Read with `(event-kind events i)` … `(event-value events i)`; `yaml-events-count` is the length. `box-events` allocates a vector of `yaml-event` if you need structs. Aliases are **not** resolved in the stream.
@@ -52,6 +56,27 @@ Loading registers the serdes format `:yaml`; it does not change `serdes-protocol
 Empty / comment-only stream: events are `+STR` `-STR`; `decode` → `:null`; `decode-all` → `#()`.
 
 `format-events` prints the suite DSL (used by the conformance tests).
+
+## serdes events
+
+`serdes-protocol:map-events`, `with-event-parser` and `make-event-parser` take `:format :yaml` (0.11.0, #47). Events are the json ones, `equal` to what `:json` gives for the same data:
+
+```lisp
+(serdes-protocol:map-events (lambda (e v) (print (list e v)))
+                            (format nil "a: &x [1]~%b: *x") :format :yaml)
+;; (:BEGIN-OBJECT NIL) (:OBJECT-KEY "a") (:BEGIN-ARRAY NIL) (:VALUE 1) (:END-ARRAY NIL)
+;; (:OBJECT-KEY "b") (:BEGIN-ARRAY NIL) (:VALUE 1) (:END-ARRAY NIL) (:END-OBJECT NIL)
+```
+
+- Source: string, octets (UTF-8/16/32 as `decode-octets`), character stream (read to the end, not closed), pathname (read as octets).
+- Mapping → `:begin-object` … `:end-object`; keys → `:object-key` with the string `decode` gives (`{1: 2}` → `"1"`); sequence → `:begin-array` … `:end-array`; scalar → `:value` (`:null`, `t`, `nil`, integer, double, string).
+- Several documents: each root's events back to back, no document events.
+- Aliases replay the anchored node's events (walked again, never expanded in memory). A recursive alias (`&a [*a]`) and a collection as a key signal `yaml-parse-error`.
+- Core tags resolve (`!!str 7` → `"7"`); other tags are dropped as in RAW (`!Ref x` → `"x"`). `<<` merges give the mapping `decode` composes; duplicate keys follow `decode` (one key event).
+- `:max-depth` binds `*yaml-max-depth*` (NIL keeps it). Deeper source nesting, or replayed aliases that open more collections than the limit, signal `yaml-parse-limit-error` (limit `:max-depth`).
+- `:max-string-length` (NIL = none): a longer string value or key signals `yaml-parse-limit-error` with limit `:max-string-length`.
+- Malformed text and source depth signal when the parser is made; the other errors at the `parse-next-event` that reaches them. EOF is `(values nil nil)` on every later call.
+- The text is composed once up front (like `decode`); events are then produced on demand.
 
 ## Object creation
 

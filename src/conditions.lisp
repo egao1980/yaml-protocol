@@ -53,8 +53,10 @@ structure, ...). Also a JSON-UNSUPPORTED-VALUE-ERROR: JSON-ERROR-DATUM is the
 value. Restart USE-VALUE gives the value to write in its place."))
 
 (define-condition yaml-parse-limit-error (yaml-parse-error json-protocol:json-parse-limit-error) ()
-  (:documentation "Input nests collections deeper than *YAML-MAX-DEPTH*. Also a
-JSON-PARSE-LIMIT-ERROR: LIMIT is :MAX-DEPTH, VALUE the limit in force."))
+  (:documentation "Input past a limit. Also a JSON-PARSE-LIMIT-ERROR: LIMIT is
+:MAX-DEPTH (collections nested deeper than *YAML-MAX-DEPTH*) or
+:MAX-STRING-LENGTH (the serdes event parser's string limit), VALUE the limit in
+force."))
 
 (defvar *yaml-max-depth* 1000
   "Deepest collection nesting DECODE, PARSE-EVENTS and COMPOSE-EVENTS accept,
