@@ -726,3 +726,31 @@ same single."
       (ok (vectorp (compose-events events)))
       (let ((*yaml-max-depth* 10))
         (ok (signals (compose-events events) 'yaml-parse-limit-error))))))
+
+;;; yaml-protocol#44: parse errors carry offset, line and column.
+(defun %parse-error-of (text)
+  (handler-case (progn (decode text) nil)
+    (yaml-parse-error (e) e)))
+
+(deftest parse-error-position
+  (let ((e (%parse-error-of (format nil "a: 1~%b: [1, 2~%c: 3~%"))))
+    (ok (typep e 'yaml-parse-error))
+    (ok (eql 14 (yaml-parse-error-position e)))
+    (ok (eql 3 (yaml-parse-error-line e)))
+    (ok (eql 0 (yaml-parse-error-column e)))
+    (ok (equal "expected , or ] in flow sequence" (yaml-error-message e)))
+    (ok (search "line 3, column 0" (princ-to-string e))))
+  ;; CRLF counts once per break (lone CR: yaml-protocol#58).
+  (dolist (nl (list (format nil "~C~C" #\Return #\Newline)
+                    (string #\Newline)))
+    (let ((e (%parse-error-of (format nil "a: 1~Ab: [1, 2~Ac: 3~A" nl nl nl))))
+      (ok (eql 3 (yaml-parse-error-line e)) (format nil "~S" nl))
+      (ok (eql 0 (yaml-parse-error-column e)))))
+  (let ((e (%parse-error-of (format nil "a: 1~%b:   *x~%"))))
+    (ok (typep e 'yaml-parse-error))
+    (ok (eql 2 (yaml-parse-error-line e)))
+    (ok (integerp (yaml-parse-error-column e))))
+  (let ((e (handler-case (progn (parse-events "[1, 2") nil)
+             (yaml-parse-error (e) e))))
+    (ok (eql 1 (yaml-parse-error-line e)))
+    (ok (eql 5 (yaml-parse-error-column e)))))

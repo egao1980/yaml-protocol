@@ -7,7 +7,20 @@
   (:report (lambda (c s)
              (format s "YAML error~@[: ~a~]" (json-protocol:json-error-message c)))))
 
-(define-condition yaml-parse-error (yaml-error json-protocol:json-parse-error) ())
+(define-condition yaml-parse-error (yaml-error json-protocol:json-parse-error)
+  ((position :initarg :position :initform nil :accessor yaml-parse-error-position
+             :documentation "Character offset into the decoded text, or NIL.")
+   (line :initarg :line :initform nil :accessor yaml-parse-error-line
+         :documentation "1-based line (CRLF, CR and LF each end one line), or NIL.")
+   (column :initarg :column :initform nil :accessor yaml-parse-error-column
+           :documentation "0-based column, as libyaml marks it, or NIL."))
+  (:documentation "YAML input that cannot be parsed or composed. POSITION, LINE
+and COLUMN locate it when known; the message is the bare text.")
+  (:report (lambda (c s)
+             (format s "YAML error~@[: ~a~]" (json-protocol:json-error-message c))
+             (when (yaml-parse-error-line c)
+               (format s " (line ~D, column ~D)"
+                       (yaml-parse-error-line c) (yaml-parse-error-column c))))))
 (define-condition yaml-encode-error (yaml-error json-protocol:json-encode-error) ())
 (define-condition yaml-unsupported-feature (yaml-error) ())
 
@@ -46,6 +59,33 @@ or NIL for no limit (deep input then exhausts the control stack).")
        (when (and max (> *yaml-depth* max))
          (%nesting-limit-error max)))
      ,@body))
+
+(defun text-mark (text position)
+  "→ (values LINE COLUMN) of POSITION in TEXT: 1-based line, 0-based column.
+   CRLF, CR and LF each end one line."
+  (let ((line 1) (line-start 0) (end (min position (length text))))
+    (loop with i = 0
+          while (< i end)
+          do (let ((c (char text i)))
+               (cond ((char= c #\Newline)
+                      (incf line) (setf line-start (1+ i)))
+                     ((char= c #\Return)
+                      (when (and (< (1+ i) (length text))
+                                 (char= (char text (1+ i)) #\Newline))
+                        (incf i))
+                      (incf line) (setf line-start (min (1+ i) end)))))
+             (incf i))
+    (values line (max 0 (- end line-start)))))
+
+(defun mark-parse-error (condition text position)
+  "Fill CONDITION's POSITION, LINE and COLUMN from POSITION in TEXT unless it
+   has them already."
+  (unless (yaml-parse-error-position condition)
+    (multiple-value-bind (line column) (text-mark text position)
+      (setf (yaml-parse-error-position condition) position
+            (yaml-parse-error-line condition) line
+            (yaml-parse-error-column condition) column)))
+  condition)
 
 (defun yaml-error-message (condition)
   "Synonym for json-error-message (shared slot)."

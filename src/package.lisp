@@ -77,6 +77,9 @@
            #:initialize-object
            #:yaml-object-key-error
            #:yaml-object-key-error-key
-           #:yaml-object-key-error-class))
+           #:yaml-object-key-error-class
+           #:yaml-parse-error-position
+           #:yaml-parse-error-line
+           #:yaml-parse-error-column))
 
 (in-package #:yaml-protocol)
