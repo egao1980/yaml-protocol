@@ -156,7 +156,8 @@
   (decf (ys-col ys) n))
 
 (defun emit-packed (ys kind implicit flow-p anchor tag style value)
-  "SoA-style: 7 slots per event in ys-events. take-events copies the used slots."
+  "SoA-style: +EV-STRIDE+ slots per event in ys-events. take-events copies
+   the used slots."
   (declare (type ys ys) (optimize (speed 3) (safety 1)))
   (let* ((evs (ys-events ys))
          (fp (fill-pointer evs))
@@ -165,14 +166,8 @@
     (declare (type fixnum fp need dim))
     (when (> need dim)
       (adjust-array evs (max need (the fixnum (* 2 dim)))))
-    (setf (aref evs fp) kind
-          (aref evs (the fixnum (1+ fp))) implicit
-          (aref evs (the fixnum (+ fp 2))) flow-p
-          (aref evs (the fixnum (+ fp 3))) anchor
-          (aref evs (the fixnum (+ fp 4))) tag
-          (aref evs (the fixnum (+ fp 5))) style
-          (aref evs (the fixnum (+ fp 6))) value
-          (fill-pointer evs) need)))
+    (%pack-event evs fp kind implicit flow-p anchor tag style value)
+    (setf (fill-pointer evs) need)))
 
 (defun emit-event (ys kind implicit flow-p anchor tag style value)
   "Positional emit. Live compose never builds events. parse-events returns

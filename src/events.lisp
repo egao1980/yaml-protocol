@@ -4,77 +4,75 @@
 ;;; Parser emits events; compose builds the Lisp graph. Aliases / << / Core
 ;;; schema are compose-time. :object-class is post-compose (see protocol.lisp).
 
-(defconstant +ev-stride+ 7)
+(defstruct (yaml-events (:constructor %yaml-events (data count)))
+  "Packed event stream. DATA holds +EV-STRIDE+ slots per event; COUNT is
+   the event count."
+  (data #() :type simple-vector)
+  (count 0 :type fixnum))
 
-(defstruct (yaml-event
-            (:constructor make-yaml-event)
-            (:constructor %yaml-event (kind implicit flow-p anchor tag style value)))
-  (kind :scalar :type keyword)
-  (implicit t)
+(defmacro define-event-slots (&rest specs)
+  "The event slots, once. Each spec is (NAME DEFAULT &key TYPE). Defines
+   +EV-STRIDE+, the boxed YAML-EVENT struct (MAKE-YAML-EVENT and the
+   positional %YAML-EVENT), the inlined packed readers EVENT-<NAME>,
+   EVENT-VALUES / YAML-EVENT-VALUES (the slots as values, in order) and
+   %PACK-EVENT (store one event at a fill position)."
+  (let* ((names (mapcar #'first specs))
+         (n (length specs))
+         (pkg (symbol-package 'define-event-slots))
+         (readers (mapcar (lambda (s) (intern (format nil "EVENT-~A" s) pkg)) names))
+         (boxed (mapcar (lambda (s) (intern (format nil "YAML-EVENT-~A" s) pkg)) names)))
+    `(progn
+       (defconstant +ev-stride+ ,n)
+       (defstruct (yaml-event
+                   (:constructor make-yaml-event)
+                   (:constructor %yaml-event ,names))
+         ,@(mapcar (lambda (spec)
+                     (destructuring-bind (name default &key type) spec
+                       (if type `(,name ,default :type ,type) `(,name ,default))))
+                   specs))
+       (declaim (inline ,@readers event-values yaml-event-values %pack-event))
+       ,@(loop for reader in readers
+               for k from 0
+               collect `(defun ,reader (events i)
+                          (declare (type yaml-events events) (type fixnum i)
+                                   (optimize (speed 3) (safety 1)))
+                          (aref (yaml-events-data events)
+                                (the fixnum (+ (the fixnum (* i +ev-stride+)) ,k)))))
+       (defun event-values (events i)
+         "The slots of event I of packed EVENTS as values, in slot order."
+         (declare (type yaml-events events) (type fixnum i)
+                  (optimize (speed 3) (safety 1)))
+         (let ((data (yaml-events-data events))
+               (base (the fixnum (* i +ev-stride+))))
+           (values ,@(loop for k below n
+                           collect `(aref data (the fixnum (+ base ,k)))))))
+       (defun yaml-event-values (event)
+         "The slots of the boxed EVENT as values, in slot order."
+         (values ,@(mapcar (lambda (b) `(,b event)) boxed)))
+       (defun %pack-event (data fp ,@names)
+         "Store one event's slots in DATA from FP."
+         (declare (type fixnum fp) (optimize (speed 3) (safety 1)))
+         (setf ,@(loop for name in names
+                       for k from 0
+                       append `((aref data (the fixnum (+ fp ,k))) ,name)))))))
+
+(define-event-slots
+    (kind :scalar :type keyword)
+    (implicit t)
   (flow-p nil)
   (anchor nil)
   (tag nil)
   (style :plain)
   (value nil))
 
-(defstruct (yaml-events (:constructor %yaml-events (data count)))
-  "Packed event stream. DATA is stride-7 slots; COUNT is the event count."
-  (data #() :type simple-vector)
-  (count 0 :type fixnum))
-
-(declaim (inline event-kind event-implicit event-flow-p
-                 event-anchor event-tag event-style event-value))
-
-(defun event-kind (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (* i +ev-stride+))))
-
-(defun event-implicit (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 1))))
-
-(defun event-flow-p (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 2))))
-
-(defun event-anchor (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 3))))
-
-(defun event-tag (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 4))))
-
-(defun event-style (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 5))))
-
-(defun event-value (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 6))))
-
 (defun box-events (events)
   "Allocate a vector of YAML-EVENT from packed EVENTS. Opt-in; parse does not."
   (let* ((n (yaml-events-count events))
          (out (make-array n)))
     (declare (type fixnum n))
-    (loop for i from 0 below n
-          do (setf (aref out i)
-                   (%yaml-event (event-kind events i)
-                                (event-implicit events i)
-                                (event-flow-p events i)
-                                (event-anchor events i)
-                                (event-tag events i)
-                                (event-style events i)
-                                (event-value events i))))
-    out))
+    (dotimes (i n out)
+      (setf (aref out i)
+            (multiple-value-call #'%yaml-event (event-values events i))))))
 
 (declaim (inline hex-digit-p))
 
@@ -287,24 +285,10 @@
   (values))
 
 (defun format-event (event &optional (stream *standard-output*))
-  (format-event-slots (yaml-event-kind event)
-                      (yaml-event-implicit event)
-                      (yaml-event-flow-p event)
-                      (yaml-event-anchor event)
-                      (yaml-event-tag event)
-                      (yaml-event-style event)
-                      (yaml-event-value event)
-                      stream))
+  (multiple-value-call #'format-event-slots (yaml-event-values event) stream))
 
 (defun format-event-at (events i &optional (stream *standard-output*))
-  (format-event-slots (event-kind events i)
-                      (event-implicit events i)
-                      (event-flow-p events i)
-                      (event-anchor events i)
-                      (event-tag events i)
-                      (event-style events i)
-                      (event-value events i)
-                      stream))
+  (multiple-value-call #'format-event-slots (event-values events i) stream))
 
 (defun format-events (events)
   "Render EVENTS as yaml-test-suite test.event text (trailing newline).
@@ -508,15 +492,11 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
     (flet ((bad (fmt &rest args)
              (error 'yaml-parse-error :message (apply #'format nil fmt args))))
       (dotimes (i n (when (or in-doc (zerop n)) (bad "unexpected end of event stream")))
-        (multiple-value-bind (kind anchor tag style value)
+        (multiple-value-bind (kind implicit flow-p anchor tag style value)
             (if packed-p
-                (values (event-kind events i) (event-anchor events i)
-                        (event-tag events i) (event-style events i)
-                        (event-value events i))
-                (let ((e (aref events i)))
-                  (values (yaml-event-kind e) (yaml-event-anchor e)
-                          (yaml-event-tag e) (yaml-event-style e)
-                          (yaml-event-value e))))
+                (event-values events i)
+                (yaml-event-values (aref events i)))
+          (declare (ignore implicit flow-p))
           (cond
             ((zerop i)
              (unless (eq kind :stream-start)
