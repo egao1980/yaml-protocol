@@ -227,6 +227,54 @@
              :message (apply #'format nil fmt args)
              :position pos :line line :column column))))
 
+;;; Scanner vocabulary (yaml-protocol#43).
+
+(declaim (inline ys-accept))
+(defun ys-accept (ys char)
+  "Consume CHAR and return T when it is next; else NIL."
+  (declare (type ys ys) (optimize (speed 3) (safety 1)))
+  (when (eql (ys-peek ys) char)
+    (ys-next ys)
+    t))
+
+(defun ys-expect (ys char &optional message)
+  "Consume the next character; fail with MESSAGE (default `expected CHAR')
+   unless it is CHAR."
+  (unless (eql (ys-next ys) char)
+    (if message
+        (fail-parse ys "~A" message)
+        (fail-parse ys "expected ~A" char))))
+
+(defun ys-take-while (ys predicate)
+  "Consume the run of characters PREDICATE accepts; return it as a string."
+  (declare (type ys ys) (type function predicate))
+  (let ((start (ys-pos ys)))
+    (loop for c = (ys-peek ys)
+          while (and c (funcall predicate c))
+          do (ys-next ys))
+    (subseq (ys-text ys) start (ys-pos ys))))
+
+(defun ys-skip-while (ys predicate)
+  "Consume the run of characters PREDICATE accepts."
+  (declare (type ys ys) (type function predicate))
+  (loop for c = (ys-peek ys)
+        while (and c (funcall predicate c))
+        do (ys-next ys)))
+
+(defmacro with-ys-rewind ((ys) &body body)
+  "Run BODY; restore YS's position and column unless BODY returns true.
+   No events are undone: use WITH-YS-CHECKPOINT for look-ahead that emits."
+  (let ((s (gensym "YS")) (pos (gensym "POS")) (col (gensym "COL")) (ok (gensym "OK")))
+    `(let* ((,s ,ys) (,pos (ys-pos ,s)) (,col (ys-col ,s))
+            (,ok (progn ,@body)))
+       (unless ,ok
+         (ys-goto ,s ,pos ,col))
+       ,ok)))
+
+(defun %token-char-p (c)
+  "A character of a directive token: not white, not a break."
+  (not (or (s-white-p c) (b-break-p c))))
+
 ;;;; ch. 5 Character Set
 
 (defun s-space-p (c)
@@ -328,16 +376,17 @@
   (loop
     (when (and (zerop (ys-column ys))
                (eql (ys-peek ys) #\Tab))
-      (let ((saved (ys-pos ys))
-            (saved-col (ys-col ys)))
-        (s-separate-in-line ys)
-        (let ((c (ys-peek ys)))
-          (unless (or (null c) (b-break-p c)
-                      (member c '(#\[ #\] #\{ #\}))
-                      (c-nb-comment-text-p ys))
-            (ys-goto ys saved saved-col)
-            (fail-parse ys "tab cannot be used as indentation")))
-        (ys-goto ys saved saved-col)))
+      (let ((bad nil))
+        ;; Look past the tabs, then always rewind.
+        (with-ys-rewind (ys)
+          (s-separate-in-line ys)
+          (let ((c (ys-peek ys)))
+            (setf bad (not (or (null c) (b-break-p c)
+                               (member c '(#\[ #\] #\{ #\}))
+                               (c-nb-comment-text-p ys)))))
+          nil)
+        (when bad
+          (fail-parse ys "tab cannot be used as indentation"))))
     (s-separate-in-line ys)
     (cond
       ((c-nb-comment-text-p ys) (c-nb-comment-text ys))
@@ -453,31 +502,15 @@
   "[98] c-verbatim-tag ::= '!' '<' ns-uri-char+ '>'
    First `!` already consumed."
   (ys-next ys)                          ; <
-  (let ((uri (with-output-to-string (o)
-               (loop for c = (ys-peek ys)
-                     until (or (null c) (char= c #\>))
-                     do (write-char (ys-next ys) o)))))
-    (unless (eql (ys-next ys) #\>)
-      (fail-parse ys "unterminated verbatim tag"))
+  (let ((uri (ys-take-while ys (lambda (c) (char/= c #\>)))))
+    (ys-expect ys #\> "unterminated verbatim tag")
     (concatenate 'string "<" uri ">")))
 
 (defun c-ns-shorthand-tag (ys)
   "[99] c-ns-shorthand-tag ::= c-tag-handle ns-tag-char+
    First `!` already consumed. `!!` is [91] c-secondary-tag-handle."
-  (cond
-    ((eql (ys-peek ys) #\!)
-     (ys-next ys)
-     (let ((name (with-output-to-string (o)
-                   (loop for c = (ys-peek ys)
-                         while (ns-tag-char-p c)
-                         do (write-char (ys-next ys) o)))))
-       (concatenate 'string "!!" name)))
-    (t
-     (let ((name (with-output-to-string (o)
-                   (loop for c = (ys-peek ys)
-                         while (ns-tag-char-p c)
-                         do (write-char (ys-next ys) o)))))
-       (concatenate 'string "!" name)))))
+  (let ((handle (if (ys-accept ys #\!) "!!" "!")))
+    (concatenate 'string handle (ys-take-while ys #'ns-tag-char-p))))
 
 (defun c-ns-tag-property (ys)
   "[97] c-ns-tag-property ::= c-verbatim-tag | c-ns-shorthand-tag | c-non-specific-tag
@@ -493,10 +526,7 @@
 
 (defun ns-anchor-name (ys)
   "[103] ns-anchor-name ::= ns-anchor-char+"
-  (let ((name (with-output-to-string (o)
-                (loop for c = (ys-peek ys)
-                      while (ns-anchor-char-p c)
-                      do (write-char (ys-next ys) o)))))
+  (let ((name (ys-take-while ys #'ns-anchor-char-p)))
     (when (zerop (length name))
       (fail-parse ys "empty anchor/alias"))
     name))
@@ -538,18 +568,16 @@
               (or (b-break-p (ys-peek ys))
                   (c-nb-comment-text-p ys)
                   (ys-eof-p ys)))
-         (let ((saved (ys-pos ys))
-               (saved-col (ys-col ys)))
-           (when (c-nb-comment-text-p ys)
-             (c-nb-comment-text ys))
-           (b-as-line-feed ys)
-           (s-indent ys)
-           (unless (and (or (eql (ys-peek ys) #\&) (eql (ys-peek ys) #\!))
+         (unless (with-ys-rewind (ys)
+                   (when (c-nb-comment-text-p ys)
+                     (c-nb-comment-text ys))
+                   (b-as-line-feed ys)
+                   (s-indent ys)
+                   (and (or (eql (ys-peek ys) #\&) (eql (ys-peek ys) #\!))
                         (> (ys-column ys) indent)
                         (not (ns-s-block-map-implicit-key-p ys))
-                        (not (c-sequence-entry-p ys)))
-             (ys-goto ys saved saved-col)
-             (return))))
+                        (not (c-sequence-entry-p ys))))
+           (return)))
         (t (return))))
     (values anchor tag)))
 
@@ -649,8 +677,7 @@
   "[109] c-double-quoted(n,c) / [110] nb-double-text.
    Trailing s-white before a break is [66] s-separate-in-line (DE56/04);
    escaped tabs are already [62] ns-esc-char and stay (DE56/00)."
-  (unless (eql (ys-next ys) #\")
-    (fail-parse ys "expected \""))
+  (ys-expect ys #\")
   (ys-buf-clear ys)
   (let ((pending-fp nil))
     (flet ((flush-pending ()
@@ -694,8 +721,7 @@
 
 (defun c-single-quoted (ys &key (indent -1) single-line)
   "[120] c-single-quoted(n,c) / [121] nb-single-text. [117] c-quoted-quote = ''."
-  (unless (eql (ys-next ys) #\')
-    (fail-parse ys "expected '"))
+  (ys-expect ys #\')
   (ys-buf-clear ys)
   (loop
     (let ((c (ys-peek ys)))
@@ -1129,38 +1155,31 @@
 
 (defun c-flow-sequence (ys &key anchor tag (indent -1))
   "[137] c-flow-sequence(n,c) / [138] ns-s-flow-seq-entries"
-  (unless (eql (ys-next ys) #\[)
-    (fail-parse ys "expected ["))
+  (ys-expect ys #\[)
   (emit ys :sequence-start :flow-p t :anchor anchor :tag tag)
   (s-l-comments ys)
-  (loop
-    (s-l-comments ys)
-    (when (c-forbidden-p ys)
-      (fail-parse ys "document marker in flow"))
-    (s-flow-line-prefix-ok ys indent)
-    (when (eql (ys-peek ys) #\])
-      (ys-next ys)
-      (emit ys :sequence-end)
-      (return))
-    (when (eql (ys-peek ys) #\,)
-      (fail-parse ys "empty entry in flow sequence"))
-    (ns-flow-seq-entry ys :indent indent)
-    (s-l-comments ys)
-    (cond
-      ((eql (ys-peek ys) #\])
-       (ys-next ys)
-       (emit ys :sequence-end)
-       (return))
-      ((eql (ys-peek ys) #\,)
-       (ys-next ys)
-       (s-l-comments ys)
-       (when (eql (ys-peek ys) #\,)
-         (fail-parse ys "empty entry in flow sequence"))
-       (when (eql (ys-peek ys) #\])
-         (ys-next ys)
-         (emit ys :sequence-end)
-         (return)))
-      (t (fail-parse ys "expected , or ] in flow sequence")))))
+  (flet ((end-p ()
+           (when (ys-accept ys #\])
+             (emit ys :sequence-end)
+             t)))
+    (loop
+      (s-l-comments ys)
+      (when (c-forbidden-p ys)
+        (fail-parse ys "document marker in flow"))
+      (s-flow-line-prefix-ok ys indent)
+      (when (end-p) (return))
+      (when (eql (ys-peek ys) #\,)
+        (fail-parse ys "empty entry in flow sequence"))
+      (ns-flow-seq-entry ys :indent indent)
+      (s-l-comments ys)
+      (cond
+        ((end-p) (return))
+        ((ys-accept ys #\,)
+         (s-l-comments ys)
+         (when (eql (ys-peek ys) #\,)
+           (fail-parse ys "empty entry in flow sequence"))
+         (when (end-p) (return)))
+        (t (fail-parse ys "expected , or ] in flow sequence"))))))
 
 (defun ns-flow-map-explicit-entry (ys &key (indent -1))
   "[143] ns-flow-map-explicit-entry(n,c)"
@@ -1205,29 +1224,25 @@
 
 (defun c-flow-mapping (ys &key anchor tag (indent -1))
   "[140] c-flow-mapping(n,c) / [141] ns-s-flow-map-entries"
-  (unless (eql (ys-next ys) #\{)
-    (fail-parse ys "expected {"))
+  (ys-expect ys #\{)
   (emit ys :mapping-start :flow-p t :anchor anchor :tag tag)
   (s-l-comments ys)
-  (loop
-    (s-l-comments ys)
-    (when (c-forbidden-p ys)
-      (fail-parse ys "document marker in flow"))
-    (s-flow-line-prefix-ok ys indent)
-    (when (eql (ys-peek ys) #\})
-      (ys-next ys)
-      (emit ys :mapping-end)
-      (return))
-    (ns-flow-map-entry ys :indent indent)
-    (s-l-comments ys)
-    (cond
-      ((eql (ys-peek ys) #\})
-       (ys-next ys)
-       (emit ys :mapping-end)
-       (return))
-      ((eql (ys-peek ys) #\,)
-       (ys-next ys))
-      (t (fail-parse ys "expected , or } in flow mapping")))))
+  (flet ((end-p ()
+           (when (ys-accept ys #\})
+             (emit ys :mapping-end)
+             t)))
+    (loop
+      (s-l-comments ys)
+      (when (c-forbidden-p ys)
+        (fail-parse ys "document marker in flow"))
+      (s-flow-line-prefix-ok ys indent)
+      (when (end-p) (return))
+      (ns-flow-map-entry ys :indent indent)
+      (s-l-comments ys)
+      (cond
+        ((end-p) (return))
+        ((ys-accept ys #\,))
+        (t (fail-parse ys "expected , or } in flow mapping"))))))
 
 (defun l+block-sequence (ys &key anchor tag)
   "[183] l+block-sequence(n)"
@@ -1534,25 +1549,16 @@
   "[82] l-directive. %TAG updates handles. More than one %YAML is an error (SF5V).
    [87] then only s-b-comment — extra tokens (H7TQ) or `#` without
    s-separate-in-line (MUS6/00) are invalid."
-  (unless (eql (ys-next ys) #\%)
-    (fail-parse ys "expected %"))
-  (let ((name (with-output-to-string (o)
-                (loop for c = (ys-peek ys)
-                      while (and c (not (s-white-p c)) (not (b-break-p c)))
-                      do (write-char (ys-next ys) o)))))
+  (ys-expect ys #\%)
+  (let ((name (ys-take-while ys #'%token-char-p)))
     (cond
       ((string= name "TAG")
        (s-separate-in-line ys)
-       (let ((handle (with-output-to-string (o)
-                       (loop for c = (ys-peek ys)
-                             while (and c (not (s-white-p c)) (not (b-break-p c)))
-                             do (write-char (ys-next ys) o)))))
+       (let ((handle (ys-take-while ys #'%token-char-p)))
          (s-separate-in-line ys)
-         (let ((prefix (with-output-to-string (o)
-                         (loop for c = (ys-peek ys)
-                               while (and c (not (s-white-p c)) (not (b-break-p c))
-                                          (not (eql c #\#)))
-                               do (write-char (ys-next ys) o)))))
+         (let ((prefix (ys-take-while ys (lambda (c)
+                                           (and (%token-char-p c)
+                                                (not (eql c #\#)))))))
            (when (or (zerop (length handle)) (zerop (length prefix)))
              (fail-parse ys "bad %TAG"))
            (setf (gethash handle (ys-tag-handles ys)) prefix))))
@@ -1565,9 +1571,7 @@
        (s-separate-in-line ys)
        (ns-yaml-version ys))
       (t
-       (loop for c = (ys-peek ys)
-             while (and c (not (b-break-p c)))
-             do (ys-next ys))))
+       (ys-skip-while ys (lambda (c) (not (b-break-p c))))))
     (unless (s-b-comment ys)
       (fail-parse ys "trailing junk after directive"))
     (b-as-line-feed ys)))
