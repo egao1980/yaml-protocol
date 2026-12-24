@@ -84,6 +84,7 @@
            #:yaml-backend-missing
            #:current-backend
            #:yaml-unsupported-value-error
-           #:yaml-duplicate-key-error))
+           #:yaml-duplicate-key-error
+           #:yaml-event-parser))
 
 (in-package #:yaml-protocol)
