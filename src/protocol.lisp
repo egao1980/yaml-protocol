@@ -50,29 +50,64 @@
 (defun make-yaml-backend ()
   (make-instance 'native-yaml-backend))
 
-(defun initialize-object (class table)
-  "Post-compose object initialization. CLASS is:
-   - NIL — leave the composed value (hash-table / vector / scalar)
-   - a function designator — (FUNCALL CLASS composed)
-   - a class designator — MAKE-INSTANCE with keyword initargs from mapping
-     keys (STRING-UPCASE interned in KEYWORD). Nested mappings stay
-     hash-tables. Non-mapping root → yaml-parse-error."
-  (cond
-    ((null class) table)
-    ((functionp class) (funcall class table))
-    ((and (symbolp class) (fboundp class) (not (find-class class nil)))
-     (funcall class table))
-    ((not (%map-p table))
-     (error 'yaml-parse-error
-            :message "object-class requires a mapping at the document root"))
-    (t
-     (apply #'make-instance class
-            (loop for (k . v) in (%map-entries table nil)
-                  collect (intern (string-upcase (if (stringp k)
-                                                     k
-                                                     (princ-to-string k)))
-                                  :keyword)
-                  collect v)))))
+(defgeneric initialize-object (class mapping)
+  (:documentation "Post-compose object initialization for DECODE's OBJECT-CLASS.
+   Methods: NIL leaves the composed value; a function is called on it; a
+   symbol naming a class, or a class, gets MAKE-INSTANCE with one keyword
+   initarg per mapping key (a symbol naming only a function is called).
+   Users may add methods for their own designators.
+
+   Key → initarg: the keyword whose name is the key upcased, looked up with
+   FIND-SYMBOL (never interned, so untrusted input cannot grow KEYWORD).
+   A key with no such keyword signals YAML-OBJECT-KEY-ERROR (CONTINUE skips
+   it, USE-VALUE gives the initarg). A keyword that the class does not
+   accept fails in MAKE-INSTANCE, reported as a YAML-PARSE-ERROR. Nested
+   mappings stay hash-tables; a non-mapping root is a YAML-PARSE-ERROR.
+   This is the light path; schema-protocol models give typed slots."))
+
+(defmethod initialize-object ((class null) mapping)
+  mapping)
+
+(defmethod initialize-object ((class function) mapping)
+  (funcall class mapping))
+
+(defmethod initialize-object ((class symbol) mapping)
+  (let ((found (find-class class nil)))
+    (cond (found (initialize-object found mapping))
+          ((fboundp class) (funcall class mapping))
+          (t (error 'yaml-parse-error
+                    :message (format nil "object-class ~S names no class or function"
+                                     class))))))
+
+(defun %key-initarg (key class)
+  "The keyword for mapping KEY, or the restart's choice; NIL skips it."
+  (let ((name (string-upcase (if (stringp key) key (princ-to-string (stringify-key key))))))
+    (or (find-symbol name :keyword)
+        (restart-case (error 'yaml-object-key-error
+                             :key key :object-class class
+                             :message (format nil "unknown key ~S" key))
+          (continue ()
+            :report "Skip this key."
+            nil)
+          (use-value (initarg)
+            :report "Pass another initarg for this key."
+            :interactive (lambda () (list (read *query-io*)))
+            initarg)))))
+
+(defmethod initialize-object ((class class) mapping)
+  (unless (%map-p mapping)
+    (error 'yaml-parse-error
+           :message "object-class requires a mapping at the document root"))
+  (let ((initargs (loop for (k . v) in (%map-entries mapping nil)
+                        for initarg = (%key-initarg k (class-name class))
+                        when initarg
+                          collect initarg and collect v)))
+    (handler-case (apply #'make-instance class initargs)
+      (program-error (e)
+        (error 'yaml-parse-error
+               :cause e
+               :message (format nil "cannot make ~S from the mapping: ~A"
+                                (class-name class) e))))))
 
 (defun parse-events (source)
   "Parse SOURCE to packed YAML-EVENTS (stride 7). Box with BOX-EVENTS."

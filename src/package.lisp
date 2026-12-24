@@ -73,6 +73,10 @@
            #:make-yaml-serdes-backend
            #:use-yaml-serdes-backend
            #:yaml-parse-limit-error
-           #:*yaml-max-depth*))
+           #:*yaml-max-depth*
+           #:initialize-object
+           #:yaml-object-key-error
+           #:yaml-object-key-error-key
+           #:yaml-object-key-error-class))
 
 (in-package #:yaml-protocol)

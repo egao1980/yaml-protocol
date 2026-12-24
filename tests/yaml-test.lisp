@@ -276,6 +276,47 @@
   (let ((ht (decode (format nil "name: Ada~%"))))
     (ok (hash-table-p ht))))
 
+;;; yaml-protocol#35: no interning from input; unknown keys are typed errors.
+(defun %keyword-count ()
+  (let ((n 0)) (do-symbols (s :keyword) (declare (ignore s)) (incf n)) n))
+
+(deftest object-class-does-not-intern-keys
+  (let* ((text (with-output-to-string (o)
+                 (format o "name: Ada~%")
+                 (dotimes (i 10000)
+                   (format o "k~36R-~D-yp35: ~D~%" (random (expt 36 8)) i i))))
+         (before (%keyword-count)))
+    (handler-bind ((yaml-object-key-error #'continue))
+      (let ((p (decode text :object-class '%yaml-person)))
+        (ok (string= "Ada" (%person-name p)))))
+    ;; Other threads may intern a few keywords meanwhile; interning the
+    ;; document keys would add 10,000.
+    (ok (< (- (%keyword-count) before) 100))))
+
+(deftest object-class-unknown-key
+  (let ((text (format nil "name: Ada~%nickname-yp35: A~%")))
+    (ok (signals (decode text :object-class '%yaml-person) 'yaml-object-key-error))
+    (ok (signals (decode text :object-class '%yaml-person) 'yaml-parse-error))
+    (ok (equal "nickname-yp35"
+               (handler-case (decode text :object-class '%yaml-person)
+                 (yaml-object-key-error (e) (yaml-object-key-error-key e)))))
+    (let ((p (handler-bind ((yaml-object-key-error #'continue))
+               (decode text :object-class '%yaml-person))))
+      (ok (string= "Ada" (%person-name p))))
+    (let ((p (handler-bind ((yaml-object-key-error
+                              (lambda (e) (declare (ignore e)) (use-value :age))))
+               (decode text :object-class '%yaml-person))))
+      (ok (equal "A" (%person-age p)))))
+  ;; A key that is a keyword but not an initarg of the class.
+  (ok (signals (decode (format nil "name: Ada~%test: 1~%") :object-class '%yaml-person)
+               'yaml-parse-error))
+  ;; Generic: functions, NIL and user methods.
+  (ok (= 3 (initialize-object (lambda (m) (hash-table-count m))
+                              (decode (format nil "a: 1~%b: 2~%c: 3~%")))))
+  (ok (hash-table-p (initialize-object nil (decode "a: 1"))))
+  (ok (typep (initialize-object (find-class '%yaml-person) (decode "name: Ada"))
+             '%yaml-person)))
+
 (deftest yaml-alias-is-eq
   "Compose shares the object. Cycles are allowed."
   (let ((v (decode (format nil "a: &x [1, 2]~%b: *x~%"))))

@@ -11,6 +11,17 @@
 (define-condition yaml-encode-error (yaml-error json-protocol:json-encode-error) ())
 (define-condition yaml-unsupported-feature (yaml-error) ())
 
+(define-condition yaml-object-key-error (yaml-parse-error)
+  ((key :initarg :key :reader yaml-object-key-error-key)
+   (object-class :initarg :object-class :reader yaml-object-key-error-class))
+  (:documentation "A mapping key that names no initarg of the OBJECT-CLASS given
+to DECODE. Restarts: CONTINUE skips the key; USE-VALUE takes the initarg (a
+keyword) to pass instead.")
+  (:report (lambda (c s)
+             (format s "YAML error: key ~S is not an initarg of ~S"
+                     (yaml-object-key-error-key c)
+                     (yaml-object-key-error-class c)))))
+
 (define-condition yaml-parse-limit-error (yaml-parse-error json-protocol:json-parse-limit-error) ()
   (:documentation "Input nests collections deeper than *YAML-MAX-DEPTH*. Also a
 JSON-PARSE-LIMIT-ERROR: LIMIT is :MAX-DEPTH, VALUE the limit in force."))
