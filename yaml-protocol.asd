@@ -23,7 +23,7 @@
   :in-order-to ((test-op (test-op "yaml-protocol/tests"))))
 
 (defsystem "yaml-protocol/tests"
-  :depends-on ("yaml-protocol" "json-protocol" "float-features" "concurrency-protocol" "rove")
+  :depends-on ("yaml-protocol" "json-protocol" "json-backend-jzon" "float-features" "concurrency-protocol" "rove")
   :pathname "tests"
   :serial t
   :components ((:file "package")
