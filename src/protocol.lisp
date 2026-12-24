@@ -78,12 +78,8 @@
   "Parse SOURCE to packed YAML-EVENTS (stride 7). Box with BOX-EVENTS."
   (unless *yaml-backend*
     (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (handler-case
-      (parse-events-from-string (%source-string source))
-    (yaml-error (e) (error e))
-    (error (e)
-      (error 'yaml-parse-error
-             :message (format nil "YAML parse failed: ~A" e)))))
+  (json-protocol:with-json-translation (yaml-parse-error :prefix "YAML parse failed")
+    (parse-events-from-string (%source-string source))))
 
 (defmethod backend-decode ((backend native-yaml-backend) source
                            &key all object-class (tags *yaml-tags*)
@@ -94,13 +90,9 @@
 
 (defun %backend-decode (source all object-class tags)
   (multiple-value-bind (value tagged-p)
-      (handler-case
-          (parse-yaml (%source-string source) :all all)
-        (yaml-error (e) (error e))
-        (error (e)
-          (error 'yaml-parse-error
-                 :message (format nil "YAML parse failed: ~A" e))))
-    ;; Outside the handler-case: tag handlers' restarts stay reachable.
+      (json-protocol:with-json-translation (yaml-parse-error :prefix "YAML parse failed")
+        (parse-yaml (%source-string source) :all all))
+    ;; Outside the translation: tag handlers report their own failures.
     (multiple-value-bind (typed raw)
         (finish-documents (if all (coerce value 'list) (list value))
                           tagged-p tags all)
@@ -112,15 +104,11 @@
               raw))))
 
 (defun %emit (value stream emitter)
-  (handler-case
-      (if stream
-          (progn (funcall emitter value stream) (values))
-          (with-output-to-string (o)
-            (funcall emitter value o)))
-    (yaml-error (e) (error e))
-    (error (e)
-      (error 'yaml-encode-error
-             :message (format nil "YAML encode failed: ~A" e)))))
+  (json-protocol:with-json-translation (yaml-encode-error :prefix "YAML encode failed")
+    (if stream
+        (progn (funcall emitter value stream) (values))
+        (with-output-to-string (o)
+          (funcall emitter value o)))))
 
 (defmethod backend-encode ((backend native-yaml-backend) value
                            &key stream style (tags *yaml-tags*))
