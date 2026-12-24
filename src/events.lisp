@@ -4,77 +4,75 @@
 ;;; Parser emits events; compose builds the Lisp graph. Aliases / << / Core
 ;;; schema are compose-time. :object-class is post-compose (see protocol.lisp).
 
-(defconstant +ev-stride+ 7)
+(defstruct (yaml-events (:constructor %yaml-events (data count)))
+  "Packed event stream. DATA holds +EV-STRIDE+ slots per event; COUNT is
+   the event count."
+  (data #() :type simple-vector)
+  (count 0 :type fixnum))
 
-(defstruct (yaml-event
-            (:constructor make-yaml-event)
-            (:constructor %yaml-event (kind implicit flow-p anchor tag style value)))
-  (kind :scalar :type keyword)
-  (implicit t)
+(defmacro define-event-slots (&rest specs)
+  "The event slots, once. Each spec is (NAME DEFAULT &key TYPE). Defines
+   +EV-STRIDE+, the boxed YAML-EVENT struct (MAKE-YAML-EVENT and the
+   positional %YAML-EVENT), the inlined packed readers EVENT-<NAME>,
+   EVENT-VALUES / YAML-EVENT-VALUES (the slots as values, in order) and
+   %PACK-EVENT (store one event at a fill position)."
+  (let* ((names (mapcar #'first specs))
+         (n (length specs))
+         (pkg (symbol-package 'define-event-slots))
+         (readers (mapcar (lambda (s) (intern (format nil "EVENT-~A" s) pkg)) names))
+         (boxed (mapcar (lambda (s) (intern (format nil "YAML-EVENT-~A" s) pkg)) names)))
+    `(progn
+       (defconstant +ev-stride+ ,n)
+       (defstruct (yaml-event
+                   (:constructor make-yaml-event)
+                   (:constructor %yaml-event ,names))
+         ,@(mapcar (lambda (spec)
+                     (destructuring-bind (name default &key type) spec
+                       (if type `(,name ,default :type ,type) `(,name ,default))))
+                   specs))
+       (declaim (inline ,@readers event-values yaml-event-values %pack-event))
+       ,@(loop for reader in readers
+               for k from 0
+               collect `(defun ,reader (events i)
+                          (declare (type yaml-events events) (type fixnum i)
+                                   (optimize (speed 3) (safety 1)))
+                          (aref (yaml-events-data events)
+                                (the fixnum (+ (the fixnum (* i +ev-stride+)) ,k)))))
+       (defun event-values (events i)
+         "The slots of event I of packed EVENTS as values, in slot order."
+         (declare (type yaml-events events) (type fixnum i)
+                  (optimize (speed 3) (safety 1)))
+         (let ((data (yaml-events-data events))
+               (base (the fixnum (* i +ev-stride+))))
+           (values ,@(loop for k below n
+                           collect `(aref data (the fixnum (+ base ,k)))))))
+       (defun yaml-event-values (event)
+         "The slots of the boxed EVENT as values, in slot order."
+         (values ,@(mapcar (lambda (b) `(,b event)) boxed)))
+       (defun %pack-event (data fp ,@names)
+         "Store one event's slots in DATA from FP."
+         (declare (type fixnum fp) (optimize (speed 3) (safety 1)))
+         (setf ,@(loop for name in names
+                       for k from 0
+                       append `((aref data (the fixnum (+ fp ,k))) ,name)))))))
+
+(define-event-slots
+    (kind :scalar :type keyword)
+    (implicit t)
   (flow-p nil)
   (anchor nil)
   (tag nil)
   (style :plain)
   (value nil))
 
-(defstruct (yaml-events (:constructor %yaml-events (data count)))
-  "Packed event stream. DATA is stride-7 slots; COUNT is the event count."
-  (data #() :type simple-vector)
-  (count 0 :type fixnum))
-
-(declaim (inline event-kind event-implicit event-flow-p
-                 event-anchor event-tag event-style event-value))
-
-(defun event-kind (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (* i +ev-stride+))))
-
-(defun event-implicit (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 1))))
-
-(defun event-flow-p (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 2))))
-
-(defun event-anchor (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 3))))
-
-(defun event-tag (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 4))))
-
-(defun event-style (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 5))))
-
-(defun event-value (events i)
-  (declare (type yaml-events events) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (aref (yaml-events-data events) (the fixnum (+ (the fixnum (* i +ev-stride+)) 6))))
-
 (defun box-events (events)
   "Allocate a vector of YAML-EVENT from packed EVENTS. Opt-in; parse does not."
   (let* ((n (yaml-events-count events))
          (out (make-array n)))
     (declare (type fixnum n))
-    (loop for i from 0 below n
-          do (setf (aref out i)
-                   (%yaml-event (event-kind events i)
-                                (event-implicit events i)
-                                (event-flow-p events i)
-                                (event-anchor events i)
-                                (event-tag events i)
-                                (event-style events i)
-                                (event-value events i))))
-    out))
+    (dotimes (i n out)
+      (setf (aref out i)
+            (multiple-value-call #'%yaml-event (event-values events i))))))
 
 (declaim (inline hex-digit-p))
 
@@ -107,43 +105,26 @@
         always (char<= #\0 (char s i) #\9)))
 
 (defun %core-integer (s)
+  "YAML 1.2.2 Core schema int (10.3.2): [-+]? [0-9]+ | 0o [0-7]+ |
+   0x [0-9a-fA-F]+.  Leading zeros are decimal (007 is 7); hex and octal
+   take no sign and only a lower-case prefix (0X1F is a string)."
   (declare (type string s) (optimize (speed 3) (safety 1)))
-  (let ((sign 1)
-        (start 0)
-        (n (length s)))
-    (declare (type fixnum start n) (type (integer -1 1) sign))
+  (let ((n (length s)))
+    (declare (type fixnum n))
     (when (zerop n)
       (return-from %core-integer nil))
     (cond
-      ((char= (char s 0) #\+) (setf start 1))
-      ((char= (char s 0) #\-) (setf start 1 sign -1)))
-    (when (>= start n)
-      (return-from %core-integer nil))
-    (cond
-      ((and (>= (the fixnum (- n start)) 3)
-            (char= (char s start) #\0)
-            (or (char= (char s (1+ start)) #\x)
-                (char= (char s (1+ start)) #\X)))
-       (let ((from (the fixnum (+ start 2))))
-         (when (%all-hex-p s from n)
-           (* sign (parse-integer s :start from :end n :radix 16)))))
-      ((and (>= (the fixnum (- n start)) 3)
-            (char= (char s start) #\0)
-            (or (char= (char s (1+ start)) #\o)
-                (char= (char s (1+ start)) #\O)))
-       (let ((from (the fixnum (+ start 2))))
-         (when (%all-oct-p s from n)
-           (* sign (parse-integer s :start from :end n :radix 8)))))
-      ((and (char= (char s start) #\0) (= n (1+ start)))
-       0)
-      ((and (char<= #\1 (char s start) #\9)
-            (%all-digits-p s start n))
-       (* sign (parse-integer s :start start :end n)))
-      ((and (char= (char s start) #\0)
-            (%all-digits-p s start n)
-            (= n (1+ start)))
-       0)
-      (t nil))))
+      ((and (> n 2) (char= (char s 0) #\0) (char= (char s 1) #\x))
+       (when (%all-hex-p s 2 n)
+         (parse-integer s :start 2 :radix 16)))
+      ((and (> n 2) (char= (char s 0) #\0) (char= (char s 1) #\o))
+       (when (%all-oct-p s 2 n)
+         (parse-integer s :start 2 :radix 8)))
+      (t
+       (let ((start (if (or (char= (char s 0) #\+) (char= (char s 0) #\-)) 1 0)))
+         (declare (type fixnum start))
+         (when (and (< start n) (%all-digits-p s start n))
+           (parse-integer s :radix 10)))))))
 
 (defun %core-float-syntax-p (s)
   "S is a Core schema float with a `.' or an exponent:
@@ -191,66 +172,76 @@
               (and (realp v) (float v 1.0d0)))
           (error () nil)))))
 
+;;; YAML 1.2.2 Core schema (10.3.2) spellings, one list each.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter +null-spellings+ '("~" "null" "Null" "NULL"))
+  (defparameter +true-spellings+ '("true" "True" "TRUE"))
+  (defparameter +false-spellings+ '("false" "False" "FALSE"))
+  (defparameter +inf-spellings+ '(".inf" ".Inf" ".INF" "+.inf" "+.Inf" "+.INF"))
+  (defparameter +negative-inf-spellings+ '("-.inf" "-.Inf" "-.INF"))
+  (defparameter +nan-spellings+ '(".nan" ".NaN" ".NAN")))
+(defmacro %spelled-p (s spellings)
+  "S is one of the strings in the list named SPELLINGS, expanded inline at
+   compile time (a length test and a STRING= per spelling)."
+  (let ((v (gensym "S")) (n (gensym "N")))
+    `(let* ((,v ,s) (,n (length ,v)))
+       (declare (type fixnum ,n))
+       (or ,@(mapcar (lambda (x) `(and (= ,n ,(length x)) (string= ,v ,x)))
+                     (symbol-value spellings))))))
+
 (defun %core-float (s)
   (declare (type string s) (optimize (speed 3) (safety 1)))
-  (let ((n (length s)))
-    (declare (type fixnum n))
-    (when (zerop n)
-      (return-from %core-float nil))
-    (flet ((inf-p (x)
-             (or (string= x ".inf") (string= x ".Inf") (string= x ".INF")
-                 (string= x "+.inf") (string= x "+.Inf") (string= x "+.INF")))
-           (ninf-p (x)
-             (or (string= x "-.inf") (string= x "-.Inf") (string= x "-.INF")))
-           (nan-p (x)
-             (or (string= x ".nan") (string= x ".NaN") (string= x ".NAN"))))
-      (cond
-        ;; FIND-SYMBOL in *PACKAGE* never found the implementation's
-        ;; infinities, so .inf read as MOST-POSITIVE-DOUBLE-FLOAT
-        ;; (yaml-protocol#10).  float-features gives portable IEEE values.
-        ((inf-p s) float-features:double-float-positive-infinity)
-        ((ninf-p s) float-features:double-float-negative-infinity)
-        ((nan-p s) float-features:double-float-nan)
-        (t
-         ;; Only Core float syntax reaches the reader: other text such as
-         ;; `1.2.3' was read as a symbol and interned (yaml-protocol#26).
-         (when (%core-float-syntax-p s)
-           (%read-decimal-float s)))))))
+  (cond
+    ((zerop (length s)) nil)
+    ;; FIND-SYMBOL in *PACKAGE* never found the implementation's
+    ;; infinities, so .inf read as MOST-POSITIVE-DOUBLE-FLOAT
+    ;; (yaml-protocol#10).  float-features gives portable IEEE values.
+    ((%spelled-p s +inf-spellings+) float-features:double-float-positive-infinity)
+    ((%spelled-p s +negative-inf-spellings+) float-features:double-float-negative-infinity)
+    ((%spelled-p s +nan-spellings+) float-features:double-float-nan)
+    ;; Only Core float syntax reaches the reader: other text such as
+    ;; `1.2.3' was read as a symbol and interned (yaml-protocol#26).
+    ((%core-float-syntax-p s) (%read-decimal-float s))
+    (t nil)))
 
 (defun resolve-plain (s)
   "YAML 1.2 Core schema on a plain scalar (not 1.1 — NO is a string)."
   (declare (type string s) (optimize (speed 3) (safety 1)))
-  (let ((n (length s)))
-    (declare (type fixnum n))
-    (when (zerop n)
-      (return-from resolve-plain :null))
-    (let ((c (char s 0)))
-      (cond
-        ((or (char<= #\0 c #\9) (char= c #\+) (char= c #\-) (char= c #\.))
-         (or (%core-integer s) (%core-float s) s))
-        ((or (char= c #\~)
-             (and (= n 4) (or (string= s "null") (string= s "Null")
-                              (string= s "NULL") (string= s "true")
-                              (string= s "True") (string= s "TRUE"))))
-         (if (or (char= c #\~) (char= c #\n) (char= c #\N))
-             :null
-             t))
-        ((and (= n 5) (or (string= s "false") (string= s "False")
-                          (string= s "FALSE")))
-         nil)
-        (t s)))))
+  (when (zerop (length s))
+    (return-from resolve-plain :null))
+  ;; Dispatch on the first character first: most plain scalars are words.
+  (let ((c (char s 0)))
+    (cond
+      ((or (char<= #\0 c #\9) (char= c #\+) (char= c #\-) (char= c #\.))
+       (or (%core-integer s) (%core-float s) s))
+      ((or (> (length s) 5) (not (find c "~nNtTfF"))) s)
+      ((%spelled-p s +null-spellings+) :null)
+      ((%spelled-p s +true-spellings+) t)
+      ((%spelled-p s +false-spellings+) nil)
+      (t s))))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter +double-quoted-escapes+
+    '((#\0 . 0) (#\a . 7) (#\b . 8) (#\t . 9) (#\n . 10) (#\v . 11)
+      (#\f . 12) (#\r . 13) (#\e . 27) (#\" . 34) (#\/ . 47) (#\\ . 92)
+      (#\N . #x85) (#\_ . #xa0) (#\L . #x2028) (#\P . #x2029)
+      (#\Space . 32) (#\Tab . 9))
+    "[62] c-ns-esc-char: escape character → char code, for reading (the
+     parser's CASE is built from it) and writing (letters come first, so a
+     tab writes as \\t). \\x, \\u, \\U and the escaped break are code."))
+
+(defun %write-escape (c stream)
+  "Write C as its backslash escape from +DOUBLE-QUOTED-ESCAPES+."
+  (write-char #\\ stream)
+  (write-char (car (rassoc (char-code c) +double-quoted-escapes+)) stream))
 
 (defun %event-escape (s)
+  "S as yaml-test-suite event text: \\\\ \\0 \\b \\n \\r \\t escaped."
   (with-output-to-string (o)
     (loop for c across s
-          do (case c
-               (#\\ (write-string "\\\\" o))
-               (#\Nul (write-string "\\0" o))
-               (#\Backspace (write-string "\\b" o))
-               (#\Newline (write-string "\\n" o))
-               (#\Return (write-string "\\r" o))
-               (#\Tab (write-string "\\t" o))
-               (t (write-char c o))))))
+          do (if (member c '(#\\ #\Nul #\Backspace #\Newline #\Return #\Tab))
+                 (%write-escape c o)
+                 (write-char c o)))))
 
 (defun %style-char (style)
   (ecase style
@@ -305,24 +296,10 @@
   (values))
 
 (defun format-event (event &optional (stream *standard-output*))
-  (format-event-slots (yaml-event-kind event)
-                      (yaml-event-implicit event)
-                      (yaml-event-flow-p event)
-                      (yaml-event-anchor event)
-                      (yaml-event-tag event)
-                      (yaml-event-style event)
-                      (yaml-event-value event)
-                      stream))
+  (multiple-value-call #'format-event-slots (yaml-event-values event) stream))
 
 (defun format-event-at (events i &optional (stream *standard-output*))
-  (format-event-slots (event-kind events i)
-                      (event-implicit events i)
-                      (event-flow-p events i)
-                      (event-anchor events i)
-                      (event-tag events i)
-                      (event-style events i)
-                      (event-value events i)
-                      stream))
+  (multiple-value-call #'format-event-slots (event-values events i) stream))
 
 (defun format-events (events)
   "Render EVENTS as yaml-test-suite test.event text (trailing newline).
@@ -337,36 +314,91 @@
                    (write-char #\Newline o))
              events))))
 
+(defun %float-nan-p (x)
+  (float-features:float-nan-p x))
+
+(defun %float-infinite-p (x)
+  (float-features:float-infinity-p x))
+
+(defun %write-float (x stream &key (non-finite :yaml))
+  "Write X so the Core schema reads it back as a float: shortest digits
+for its own format (a SINGLE-FLOAT prints as 1.5, not 1.5f0;
+yaml-protocol#10), always a `.', and a signed exponent (1.0e+20, which
+YAML 1.1 readers need).  Infinities and NaN are .inf / -.inf / .nan;
+NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
+  (cond
+    ((or (%float-nan-p x) (%float-infinite-p x))
+     (when (eq non-finite :error)
+       (error 'yaml-encode-error
+              :message (format nil "cannot encode ~A as JSON"
+                               (if (%float-nan-p x) "NaN" "infinity"))))
+     (write-string (cond ((%float-nan-p x) ".nan")
+                         ((plusp x) ".inf")
+                         (t "-.inf"))
+                   stream))
+    (t
+     (let* ((text (let ((*read-default-float-format* (type-of x))
+                        (*print-readably* nil))
+                    (princ-to-string x)))
+            (e (position-if #'alpha-char-p text)))
+       (cond
+         ((null e) (write-string text stream))
+         (t
+          (write-string text stream :end e)
+          (write-char #\e stream)
+          (when (digit-char-p (char text (1+ e)))
+            (write-char #\+ stream))
+          (write-string text stream :start (1+ e))))))))
+
+(defun %write-integer (n stream)
+  "N in base 10 with no radix marker, whatever printer variables the caller
+   bound (yaml-protocol#38)."
+  (write n :stream stream :base 10 :radix nil :readably nil))
+
+(defun %number-text (n)
+  "N as encode writes it: base-10 integers, floats as %WRITE-FLOAT
+   (1.5, .inf, 1000.0), so a key reads back as the same number."
+  (with-output-to-string (s)
+    (if (floatp n)
+        (%write-float n s)
+        (%write-integer n s))))
+
 (defun stringify-key (key)
+  "A scalar mapping key as its string: the Core schema text of the resolved
+   value, so `0x1F' becomes \"31\" and `1e3' becomes \"1000.0\" (the source
+   spelling is not kept)."
   (cond
     ((stringp key) key)
     ((eq key :null) "null")
     ((eq key t) "true")
     ((null key) "false")
-    ((numberp key) (princ-to-string key))
+    ((numberp key) (%number-text key))
     (t key)))
 
 (defun merge-mapping (dest src)
-  "YAML merge key <<. Existing keys win."
+  "YAML merge key <<. Existing keys win; in a sequence of mappings an
+   earlier one wins over a later one (yaml.org/type/merge.html)."
   (cond
     ((hash-table-p src)
      (dolist (k (%ordered-keys src))
        (unless (nth-value 1 (gethash k dest))
          (%note-new-key dest k)
          (setf (gethash k dest) (gethash k src)))))
-    ((and (vectorp src) (not (stringp src)))
-     (loop for i from (1- (length src)) downto 0
-           do (merge-mapping dest (aref src i))))
+    ((typep src 'yaml-sequence)
+     (loop for item across src
+           do (merge-mapping dest item)))
     (t (error 'yaml-parse-error :message "<< merge value must be a mapping"))))
 
 (defvar +merge-key+ (make-symbol "<<")
   "Composer stand-in for a plain `<<' mapping key (the merge key).")
 
+(defparameter +merge-tag+ (concatenate 'string +yaml-org-tag-prefix+ "merge"))
+
 (defun %merge-key-scalar-p (value tag style)
   "YAML merge key: a plain, untagged `<<' (or one tagged !!merge)."
   (and (equal value "<<")
        (or (and (null tag) (eq style :plain))
-           (equal tag "tag:yaml.org,2002:merge"))))
+           (equal tag +merge-tag+))))
 
 (defun assign-map-entry (ht key val)
   "KEY is +MERGE-KEY+ only for a plain, untagged `<<' key: that merges.
@@ -377,192 +409,124 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
         (%note-new-key ht k)
         (setf (gethash k ht) val))))
 
+;;; Explicit Core schema scalar tags: resolved tag -> function of the
+;;; scalar text giving (values VALUE FITS-P).
+(defun %core-tag (name)
+  (concatenate 'string +yaml-org-tag-prefix+ name))
+
+(defun %resolve-str (s) (values s t))
+
+(defun %resolve-null (s)
+  (values :null (or (zerop (length s)) (%spelled-p s +null-spellings+))))
+
+(defun %resolve-bool (s)
+  (cond ((%spelled-p s +true-spellings+) (values t t))
+        ((%spelled-p s +false-spellings+) (values nil t))
+        (t (values nil nil))))
+
+(defun %resolve-int (s)
+  (let ((v (%core-integer s)))
+    (values v (and v t))))
+
+(defun %resolve-float (s)
+  "Core float, or a decimal integer read as a float (the float regex of
+   10.3.2 takes `1')."
+  (let ((v (or (%core-float s)
+               (let ((start (if (and (plusp (length s)) (find (char s 0) "+-")) 1 0)))
+                 (and (< start (length s))
+                      (%all-digits-p s start (length s))
+                      (%read-decimal-float s))))))
+    (values v (and v t))))
+
+(defparameter +core-scalar-resolvers+
+  (list (cons "!" #'%resolve-str)       ; [100] c-non-specific-tag → str
+        (cons (%core-tag "str") #'%resolve-str)
+        (cons (%core-tag "null") #'%resolve-null)
+        (cons (%core-tag "bool") #'%resolve-bool)
+        (cons (%core-tag "int") #'%resolve-int)
+        (cons (%core-tag "float") #'%resolve-float))
+  "Core schema scalar tags and their resolvers.")
+
+(defun %collection-tag-p (tag)
+  (or (string= tag (%core-tag "seq")) (string= tag (%core-tag "map"))))
+
+(defun %collection-node (tag kind container node)
+  "NODE when TAG may stand on a collection of KIND (:seq / :map): none, `!',
+   a kept tag or the matching !!seq / !!map. Else YAML-TAG-ERROR (CONTINUE
+   keeps CONTAINER, USE-VALUE supplies the node)."
+  (if (or (null tag)
+          (string= tag "!")
+          (%kept-tag-p tag)
+          (string= tag (%core-tag (if (eq kind :seq) "seq" "map"))))
+      node
+      (%tag-failure tag nil container
+                    (format nil "tag ~A on a ~(~A~)" tag
+                            (if (eq kind :seq) "sequence" "mapping")))))
+
 (defun %resolve-scalar-raw (raw tag style)
-  (let ((raw (or raw "")))
+  "RAW under TAG: a Core scalar tag resolves through its table entry; text
+   that does not fit, or !!seq / !!map on a scalar, signals YAML-TAG-ERROR
+   (CONTINUE keeps the untagged value, USE-VALUE supplies one). No tag takes
+   the plain rule for a plain scalar."
+  (let* ((raw (or raw ""))
+         (resolver (and tag (cdr (assoc tag +core-scalar-resolvers+ :test #'string=))))
+         (untagged (if (eq style :plain) (resolve-plain raw) raw)))
     (cond
-      ((null tag)
-       (if (eq style :plain)
-           (resolve-plain raw)
-           raw))
-      ;; [100] c-non-specific-tag `!` → tag:yaml.org,2002:str (JSON/Core).
-      ((or (string= tag "!")
-           (string= tag "tag:yaml.org,2002:str"))
-       raw)
-      ((string= tag "tag:yaml.org,2002:null")
-       :null)
-      ((string= tag "tag:yaml.org,2002:bool")
-       (cond
-         ((or (string= raw "true") (string= raw "True") (string= raw "TRUE")) t)
-         ((or (string= raw "false") (string= raw "False") (string= raw "FALSE")) nil)
-         (t raw)))
-      ((string= tag "tag:yaml.org,2002:int")
-       (or (%core-integer raw) (ignore-errors (parse-integer raw)) raw))
-      ((string= tag "tag:yaml.org,2002:float")
-       (or (%core-float raw) raw))
-      (t
-       (if (eq style :plain)
-           (resolve-plain raw)
-           raw)))))
-
-(defstruct composer
-  events
-  (index 0 :type fixnum)
-  (n 0 :type fixnum)
-  (packed-p nil)
-  (anchors nil)
-  (tagged-p nil))
-
-(declaim (inline %c-kind %c-anchor %c-tag %c-style %c-value))
-
-(defun %c-kind (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-kind (composer-events c) i)
-      (yaml-event-kind (aref (composer-events c) i))))
-
-(defun %c-anchor (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-anchor (composer-events c) i)
-      (yaml-event-anchor (aref (composer-events c) i))))
-
-(defun %c-tag (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-tag (composer-events c) i)
-      (yaml-event-tag (aref (composer-events c) i))))
-
-(defun %c-style (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-style (composer-events c) i)
-      (yaml-event-style (aref (composer-events c) i))))
-
-(defun %c-value (c i)
-  (declare (type composer c) (type fixnum i)
-           (optimize (speed 3) (safety 1)))
-  (if (composer-packed-p c)
-      (event-value (composer-events c) i)
-      (yaml-event-value (aref (composer-events c) i))))
-
-(defun %c-peek (c)
-  (let ((i (composer-index c)))
-    (when (< i (composer-n c))
-      (%c-kind c i))))
-
-(defun %c-next (c)
-  "Advance. Returns the event index (not a boxed YAML-EVENT)."
-  (when (>= (composer-index c) (composer-n c))
-    (error 'yaml-parse-error :message "unexpected end of event stream"))
-  (prog1 (composer-index c)
-    (incf (composer-index c))))
-
-(defun %c-expect (c kind)
-  (let ((i (%c-next c)))
-    (unless (eq (%c-kind c i) kind)
-      (error 'yaml-parse-error
-             :message (format nil "expected ~A got ~A" kind (%c-kind c i))))
-    i))
-
-(defun %c-bind (c i object)
-  (let ((anchor (%c-anchor c i)))
-    (when anchor
-      (setf (gethash anchor (composer-anchors c)) object)))
-  object)
-
-(defun %compose-node (c)
-  (let ((i (%c-next c)))
-    (ecase (%c-kind c i)
-      (:alias
-       (let* ((name (%c-value c i))
-              (val (gethash name (composer-anchors c) :missing)))
-         (when (eq val :missing)
-           (error 'yaml-parse-error
-                  :message (format nil "unknown alias *~A" name)))
-         val))
-      (:scalar
-       (let ((tag (%c-tag c i)))
-         (%c-bind c i (if (%kept-tag-p tag)
-                          (progn (setf (composer-tagged-p c) t)
-                                 (make-yaml-tagged tag (or (%c-value c i) "")
-                                                   (%c-style c i)))
-                          (%resolve-scalar-raw (%c-value c i) tag (%c-style c i))))))
-      (:sequence-start
-       (with-nesting
-         (let ((items (make-array 0 :adjustable t :fill-pointer 0)))
-           (prog1 (%c-bind c i (%c-tag-node c i items))
-             (loop until (eq (%c-peek c) :sequence-end)
-                   do (vector-push-extend (%compose-node c) items))
-             (%c-expect c :sequence-end)))))
-      (:mapping-start
-       (with-nesting
-         (let ((ht (make-hash-table :test #'equal)))
-           (prog1 (%c-bind c i (%c-tag-node c i ht))
-             (loop until (eq (%c-peek c) :mapping-end)
-                   do (assign-map-entry ht (%compose-key c) (%compose-node c)))
-             (%c-expect c :mapping-end))))))))
-
-(defun %c-tag-node (c i container)
-  "CONTAINER, or a YAML-TAGGED around it when event I has a kept tag."
-  (let ((tag (%c-tag c i)))
-    (if (%kept-tag-p tag)
-        (progn (setf (composer-tagged-p c) t)
-               (make-yaml-tagged tag container))
-        container)))
-
-(defun %compose-key (c)
-  "A mapping key: +MERGE-KEY+ for a plain `<<', else the composed node."
-  (let ((j (composer-index c)))
-    (if (and (eq (%c-peek c) :scalar)
-             (%merge-key-scalar-p (%c-value c j) (%c-tag c j) (%c-style c j)))
-        (progn (%c-next c) +merge-key+)
-        (%compose-node c))))
+      (resolver
+       (multiple-value-bind (value fits) (funcall resolver raw)
+         (if fits
+             value
+             (%tag-failure tag nil raw
+                           (format nil "~S does not fit tag ~A" raw tag)))))
+      ((and tag (%collection-tag-p tag))
+       (%tag-failure tag nil untagged
+                     (format nil "collection tag ~A on scalar ~S" tag raw)))
+      (t untagged))))
 
 (defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*))
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
    Aliases are EQ to the anchored object. Collections are registered
    before they are filled so cycles work. ALL true → vector of documents.
    → (values TYPED RAW), as DECODE (TAGS: the tag registry, ORDERED:
-   FSET:REPLAY-MAPs in key order)."
+   mappings as alists in key order)."
   (let ((*key-order* (and ordered (make-hash-table :test #'eq))))
     (%compose-events events all tags)))
 
 (defun %compose-events (events all tags)
-  (multiple-value-bind (stream n packed-p)
-      (cond
-        ((yaml-events-p events)
-         (values events (yaml-events-count events) t))
-        ((and (vectorp events) (not (stringp events)))
-         (values events (length events) nil))
-        (t
-         (let ((v (coerce events 'vector)))
-           (values v (length v) nil))))
-    (let ((c (make-composer :events stream :n n :packed-p packed-p
-                            :anchors (make-hash-table :test #'equal)))
-          (docs '()))
-      (%c-expect c :stream-start)
-      (loop
-        (let ((k (%c-peek c)))
+  "Feed EVENTS to the live composer DECODE uses, checking the stream shape
+   the parser guarantees (one +STR first, nodes only inside a document)."
+  (let* ((packed-p (yaml-events-p events))
+         (events (if (or packed-p (vectorp events)) events (coerce events 'vector)))
+         (n (if packed-p (yaml-events-count events) (length events)))
+         (live (make-live-composer))
+         (in-doc nil))
+    (flet ((bad (fmt &rest args)
+             (error 'yaml-parse-error :message (apply #'format nil fmt args))))
+      (dotimes (i n (when (or in-doc (zerop n)) (bad "unexpected end of event stream")))
+        (multiple-value-bind (kind implicit flow-p anchor tag style value)
+            (if packed-p
+                (event-values events i)
+                (yaml-event-values (aref events i)))
+          (declare (ignore implicit flow-p))
           (cond
-            ((or (null k) (eq k :stream-end))
+            ((zerop i)
+             (unless (eq kind :stream-start)
+               (bad "expected STREAM-START got ~A" kind)))
+            ((eq kind :stream-start) (bad "unexpected event ~A" kind))
+            ((eq kind :stream-end)
+             (when in-doc (bad "expected DOCUMENT-END got ~A" kind))
              (return))
-            ((eq k :document-start)
-             (%c-next c)
-             (setf (composer-anchors c) (make-hash-table :test #'equal))
-             (if (eq (%c-peek c) :document-end)
-                 (push :null docs)
-                 (push (%compose-node c) docs))
-             (%c-expect c :document-end))
-            (t
-             (error 'yaml-parse-error
-                    :message (format nil "unexpected event ~A" k))))))
-      (when (eq (%c-peek c) :stream-end)
-        (%c-next c))
-      (finish-documents (nreverse docs) (composer-tagged-p c) tags all))))
+            ((eq kind :document-start)
+             (when in-doc (bad "expected DOCUMENT-END got ~A" kind))
+             (setf in-doc t)
+             (live-doc-start live))
+            ((not in-doc) (bad "unexpected event ~A" kind))
+            ((eq kind :document-end)
+             (setf in-doc nil)
+             (live-doc-end live))
+            (t (live-emit live kind anchor tag (or style :plain) value))))))
+    (multiple-value-bind (docs tagged-p) (live-result live :all t)
+      (finish-documents (coerce docs 'list) tagged-p tags all))))
 
 (defun finish-documents (docs tagged-p registry all)
   "DOCS (a list) → (values TYPED RAW): a vector of each when ALL, else
@@ -583,7 +547,11 @@ the first document (:null when there is none)."
   (kind :seq :type keyword)
   container
   (want-key t)
-  pending-key)
+  pending-key
+  ;; A collection that is the value of a `<<' key: merged into MERGE-INTO
+  ;; when it closes (it is still empty when it opens).
+  merge-into
+  node)
 
 (defstruct (live-composer (:constructor %make-live-composer))
   (stack nil)
@@ -591,6 +559,7 @@ the first document (:null when there is none)."
   (docs nil)
   (root :empty)
   (hint 16 :type fixnum)
+  (depth 0 :type fixnum)
   (tagged-p nil))
 
 (defun make-live-composer (&optional (hint 16))
@@ -609,6 +578,8 @@ the first document (:null when there is none)."
   (let ((frame (car (live-composer-stack live))))
     (cond
       ((null frame)
+       (unless (eq (live-composer-root live) :empty)
+         (error 'yaml-parse-error :message "more than one node in a document"))
        (setf (live-composer-root live) object))
       ((eq (lframe-kind frame) :seq)
        (vector-push-extend object (lframe-container frame)))
@@ -627,7 +598,8 @@ the first document (:null when there is none)."
 (defun live-doc-start (live)
   (clrhash (live-composer-anchors live))
   (setf (live-composer-root live) :empty
-        (live-composer-stack live) nil))
+        (live-composer-stack live) nil
+        (live-composer-depth live) 0))
 
 (defun live-doc-end (live)
   (when (live-composer-stack live)
@@ -666,32 +638,59 @@ the first document (:null when there is none)."
              :message (format nil "unknown alias *~A" name)))
     (live-place live val)))
 
+(defun live-open (live kind container node anchor)
+  "Bind and place NODE (CONTAINER, possibly tagged), then push its frame.
+   The value of a pending `<<' key is merged when it closes, not placed.
+   Past *YAML-MAX-DEPTH* signals YAML-PARSE-LIMIT-ERROR (hand-built
+   streams too)."
+  (let ((depth (incf (live-composer-depth live)))
+        (max *yaml-max-depth*))
+    (when (and max (> depth max))
+      (%nesting-limit-error max)))
+  (live-bind live node anchor)
+  (let ((parent (car (live-composer-stack live)))
+        (frame (%lframe kind container)))
+    (if (and parent
+             (eq (lframe-kind parent) :map)
+             (not (lframe-want-key parent))
+             (eq (lframe-pending-key parent) +merge-key+))
+        (setf (lframe-merge-into frame) (lframe-container parent)
+              (lframe-node frame) node
+              (lframe-want-key parent) t
+              (lframe-pending-key parent) nil)
+        (live-place live node))
+    (push frame (live-composer-stack live))))
+
+(defun live-close (live kind)
+  (let ((frame (car (live-composer-stack live))))
+    (unless (and frame (eq (lframe-kind frame) kind))
+      (error 'yaml-parse-error
+             :message (if (eq kind :seq) "unexpected -SEQ" "unexpected -MAP")))
+    (unless (lframe-want-key frame)
+      (error 'yaml-parse-error :message "mapping key without a value"))
+    (pop (live-composer-stack live))
+    (decf (live-composer-depth live))
+    (when (lframe-merge-into frame)
+      (merge-mapping (lframe-merge-into frame) (lframe-node frame)))))
+
 (defun live-seq-start (live anchor tag)
-  (let* ((items (make-array (live-composer-hint live)
-                            :adjustable t :fill-pointer 0))
-         (node (live-tag-node live tag items)))
-    (live-bind live node anchor)
-    (live-place live node)
-    (push (%lframe :seq items) (live-composer-stack live))))
+  (let ((items (make-array (live-composer-hint live)
+                           :adjustable t :fill-pointer 0)))
+    (live-open live :seq items
+               (%collection-node tag :seq items (live-tag-node live tag items))
+               anchor)))
 
 (defun live-seq-end (live)
-  (let ((frame (car (live-composer-stack live))))
-    (unless (and frame (eq (lframe-kind frame) :seq))
-      (error 'yaml-parse-error :message "unexpected -SEQ"))
-    (pop (live-composer-stack live))))
+  (live-close live :seq))
 
 (defun live-map-start (live anchor tag)
-  (let* ((ht (make-hash-table :test #'equal :size (live-composer-hint live)))
-         (node (live-tag-node live tag ht)))
-    (live-bind live node anchor)
-    (live-place live node)
-    (push (%lframe :map ht) (live-composer-stack live))))
+  (let ((ht (make-hash-table :test #'equal :size (live-composer-hint live))))
+    (live-open live :map ht
+               (%collection-node tag :map ht (live-tag-node live tag ht))
+               anchor)))
 
 (defun live-map-end (live)
-  (let ((frame (car (live-composer-stack live))))
-    (unless (and frame (eq (lframe-kind frame) :map))
-      (error 'yaml-parse-error :message "unexpected -MAP"))
-    (pop (live-composer-stack live))))
+  (live-close live :map))
 
 (defun live-emit (live kind anchor tag style value)
   (declare (optimize (speed 3) (safety 1)))

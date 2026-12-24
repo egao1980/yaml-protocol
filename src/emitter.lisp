@@ -53,47 +53,44 @@ the syntax matters (no Core / YAML 1.1 resolution check)."
 
 (defun %container-p (value)
   (or (%map-p value)
-      (and (vectorp value) (not (stringp value)))
+      (typep value 'yaml-sequence)
       (consp value)
       (%tag-view-p value)))
 
 (defun %nonempty-container-p (value)
   (cond
     ((%map-p value) (plusp (%map-count value)))
-    ((and (vectorp value) (not (stringp value))) (plusp (length value)))
+    ((typep value 'yaml-sequence) (plusp (length value)))
     ((consp value) t)
     (t nil)))
 
-(defun %walk-count (value counts)
-  (unless (%container-p value)
-    (return-from %walk-count))
-  (let ((n (incf (gethash value counts 0))))
-    (when (= n 1)
-      (cond
-        ((%tag-view-p value)
-         (%walk-count (nth-value 1 (%tag-view value)) counts))
-        ((hash-table-p value)
-         (maphash (lambda (k v)
-                    (%walk-count k counts)
-                    (%walk-count v counts))
-                  value))
-        ((and (vectorp value) (not (stringp value)))
-         (loop for i from 0 below (length value)
-               do (%walk-count (aref value i) counts)))
-        ((%alist-map-p value)
-         ;; Emitted as a mapping: keys and values are the nodes, not the pairs.
+(defun map-node-children (fn value)
+  "FN on each node VALUE holds, as the emitter writes it: a tagged node's
+   content; mapping keys and values (hash-table or alist); sequence items,
+   a dotted tail being the last one."
+  (multiple-value-bind (tag content) (%tag-view value)
+    (when tag
+      (return-from map-node-children (funcall fn content))))
+  (typecase value
+    (hash-table
+     (maphash (lambda (k v) (funcall fn k) (funcall fn v)) value))
+    (yaml-sequence
+     (map nil fn value))
+    (cons
+     (if (%alist-map-p value)
          (dolist (pair value)
-           (%walk-count (car pair) counts)
-           (%walk-count (cdr pair) counts)))
-        ((consp value)
-         (let ((seen (make-hash-table :test #'eq)))
-           (loop for cell = value then (cdr cell)
-                 while (consp cell)
-                 until (gethash cell seen)
-                 do (setf (gethash cell seen) t)
-                    (%walk-count (car cell) counts)
-                 finally (when (and cell (not (consp cell)))
-                           (%walk-count cell counts)))))))))
+           (funcall fn (car pair))
+           (funcall fn (cdr pair)))
+         (do-list-items (item value)
+           (funcall fn item)))))
+  (values))
+
+(defun %walk-count (value counts)
+  "Count references to each container under VALUE (by EQ), walking each
+   one once."
+  (when (and (%container-p value)
+             (= 1 (incf (gethash value counts 0))))
+    (map-node-children (lambda (child) (%walk-count child counts)) value)))
 
 (defun %make-emit-ctx (root)
   (let ((counts (make-hash-table :test #'eq))
@@ -250,6 +247,7 @@ collection on the next lines at INDENT."
   (multiple-value-bind (tag content) (%tag-view k)
     (cond ((and tag (stringp content)) content)
           ((stringp k) k)
+          ((numberp k) (%number-text k))
           (t (princ-to-string k)))))
 
 (defun %write-key (k stream)
@@ -268,7 +266,7 @@ collection on the next lines at INDENT."
        (write-char #\Space stream)
        (emit-block content stream 0 :first t))
       (t
-       (let ((ks (if (stringp k) k (princ-to-string k))))
+       (let ((ks (%key-text k)))
          (if (%safe-plain-p ks)
              (write-string ks stream)
              (%emit-quoted ks stream)))))))
@@ -282,37 +280,21 @@ line.  Any other nested container goes below as `key:' + newline."
       (and (%anchor-id value) t)))
 
 (defun graph-cyclic-p (value &optional (visiting (make-hash-table :test #'eq)))
-  "T if VALUE's object graph has a back-edge (EQ visited set)."
-  (unless (%container-p value)
-    (return-from graph-cyclic-p nil))
-  (when (gethash value visiting)
-    (return-from graph-cyclic-p t))
-  (setf (gethash value visiting) t)
-  (prog1
-      (cond
-        ((%tag-view-p value)
-         (graph-cyclic-p (nth-value 1 (%tag-view value)) visiting))
-        ((hash-table-p value)
-         (loop for v being the hash-values of value
-               thereis (graph-cyclic-p v visiting)))
-        ((%alist-map-p value)
-         (loop for (k . v) in value
-               thereis (or (graph-cyclic-p k visiting) (graph-cyclic-p v visiting))))
-        ((and (vectorp value) (not (stringp value)))
-         (loop for i from 0 below (length value)
-               thereis (graph-cyclic-p (aref value i) visiting)))
-        ((consp value)
-         (let ((seen (make-hash-table :test #'eq)))
-           (loop for cell = value then (cdr cell)
-                 while (consp cell)
-                 thereis (or (gethash cell seen)
-                             (progn
-                               (setf (gethash cell seen) t)
-                               (graph-cyclic-p (car cell) visiting)))
-                 finally (return (and cell (not (consp cell))
-                                      (graph-cyclic-p cell visiting))))))
-        (t nil))
-    (remhash value visiting)))
+  "T if VALUE's object graph has a back-edge (EQ visited set), mapping keys
+   and circular lists included."
+  (cond
+    ((not (%container-p value)) nil)
+    ((gethash value visiting) t)
+    ((and (consp value) (%circular-list-p value)) t)
+    (t
+     (setf (gethash value visiting) t)
+     (prog1 (block walk
+              (map-node-children (lambda (child)
+                                   (when (graph-cyclic-p child visiting)
+                                     (return-from walk t)))
+                                 value)
+              nil)
+       (remhash value visiting)))))
 
 (defun %plain-blank-p (c)
   (or (char= c #\Space) (char= c #\Tab)))
@@ -379,56 +361,18 @@ PyYAML (yaml-protocol#10).  Over-quoting is safe; under-quoting is not."
        (stringp (resolve-plain s))))
 
 (defun %emit-quoted (s stream)
-  "Double-quoted scalar.  Non-printables go out as \\uXXXX, which YAML
-and JSON both read, so :json output stays valid JSON."
+  "Double-quoted scalar.  \" \\ newline return tab go out as letter escapes
+(from the parser's table), other non-printables as \\uXXXX: YAML and JSON
+both read these, so :json output stays valid JSON."
   (write-char #\" stream)
   (loop for c across s
-        do (case c
-             (#\" (write-string "\\\"" stream))
-             (#\\ (write-string "\\\\" stream))
-             (#\Newline (write-string "\\n" stream))
-             (#\Return (write-string "\\r" stream))
-             (#\Tab (write-string "\\t" stream))
-             (t (if (%nonprintable-char-p c)
-                    (format stream "\\u~4,'0X" (char-code c))
-                    (write-char c stream)))))
+        do (cond
+             ((member c '(#\" #\\ #\Newline #\Return #\Tab))
+              (%write-escape c stream))
+             ((%nonprintable-char-p c)
+              (format stream "\\u~4,'0X" (char-code c)))
+             (t (write-char c stream))))
   (write-char #\" stream))
-
-(defun %float-nan-p (x)
-  (float-features:float-nan-p x))
-
-(defun %float-infinite-p (x)
-  (float-features:float-infinity-p x))
-
-(defun %write-float (x stream &key (non-finite :yaml))
-  "Write X so the Core schema reads it back as a float: shortest digits
-for its own format (a SINGLE-FLOAT prints as 1.5, not 1.5f0;
-yaml-protocol#10), always a `.', and a signed exponent (1.0e+20, which
-YAML 1.1 readers need).  Infinities and NaN are .inf / -.inf / .nan;
-NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
-  (cond
-    ((or (%float-nan-p x) (%float-infinite-p x))
-     (when (eq non-finite :error)
-       (error 'yaml-encode-error
-              :message (format nil "cannot encode ~A as JSON"
-                               (if (%float-nan-p x) "NaN" "infinity"))))
-     (write-string (cond ((%float-nan-p x) ".nan")
-                         ((plusp x) ".inf")
-                         (t "-.inf"))
-                   stream))
-    (t
-     (let* ((text (let ((*read-default-float-format* (type-of x))
-                        (*print-readably* nil))
-                    (princ-to-string x)))
-            (e (position-if #'alpha-char-p text)))
-       (cond
-         ((null e) (write-string text stream))
-         (t
-          (write-string text stream :end e)
-          (write-char #\e stream)
-          (when (digit-char-p (char text (1+ e)))
-            (write-char #\+ stream))
-          (write-string text stream :start (1+ e))))))))
 
 (defun %indent (stream n)
   (dotimes (i n)
@@ -473,7 +417,7 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
          (write-string value stream)
          (%emit-quoted value stream)))
     ((integerp value)
-     (princ value stream))
+     (%write-integer value stream))
     ((floatp value)
      (%write-float value stream))
     ((%map-p value)
@@ -509,7 +453,7 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
                             (write-char #\Newline stream)
                             (%indent stream (+ indent 2))
                             (emit-block v stream (+ indent 2) :first t))))))))
-    ((and (vectorp value) (not (stringp value)))
+    ((typep value 'yaml-sequence)
      (%write-anchor value stream indent)
      (if (zerop (length value))
          (write-string "[]" stream)
@@ -521,23 +465,14 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
                   (emit-block (aref value i) stream (+ indent 2) :first t))))
     ((consp value)
      (%write-anchor value stream indent)
-     (let ((seen (make-hash-table :test #'eq))
-           (i 0))
-       (loop for cell = value then (cdr cell)
-             while (consp cell)
-             until (gethash cell seen)
-             do (setf (gethash cell seen) t)
-                (unless (and first (zerop i))
-                  (write-char #\Newline stream)
-                  (%indent stream indent))
-                (write-string "- " stream)
-                (emit-block (car cell) stream (+ indent 2) :first t)
-                (incf i)
-             finally (when (and cell (not (consp cell)))
-                       (write-char #\Newline stream)
-                       (%indent stream indent)
-                       (write-string "- " stream)
-                       (emit-block cell stream (+ indent 2) :first t)))))
+     (let ((i 0))
+       (do-list-items (item value)
+         (unless (and first (zerop i))
+           (write-char #\Newline stream)
+           (%indent stream indent))
+         (write-string "- " stream)
+         (emit-block item stream (+ indent 2) :first t)
+         (incf i))))
     (t
      (error 'yaml-encode-error
             :message (format nil "cannot encode ~S as YAML" value)))))
@@ -546,6 +481,7 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
   (multiple-value-bind (tag content) (%tag-view k)
     (cond ((and tag (stringp content)) content)
           ((stringp k) k)
+          ((numberp k) (%number-text k))
           (t (string-downcase (string k))))))
 
 (defun emit-json (value stream &optional (visiting (make-hash-table :test #'eq)))
@@ -569,7 +505,7 @@ content). Cycle → yaml-encode-error."
     ((stringp value)
      (%emit-quoted value stream))
     ((integerp value)
-     (princ value stream))
+     (%write-integer value stream))
     ((floatp value)
      (%write-float value stream :non-finite :error))
     ((%map-p value)
@@ -584,7 +520,7 @@ content). Cycle → yaml-encode-error."
                 (write-char #\: stream)
                 (emit-json v stream visiting)))
      (write-char #\} stream))
-    ((and (vectorp value) (not (stringp value)))
+    ((typep value 'yaml-sequence)
      (write-char #\[ stream)
      (loop for i from 0 below (length value)
            do (unless (zerop i)
@@ -593,16 +529,12 @@ content). Cycle → yaml-encode-error."
      (write-char #\] stream))
     ((consp value)
      (write-char #\[ stream)
-     (let ((seen (make-hash-table :test #'eq))
-           (i 0))
-       (loop for cell = value then (cdr cell)
-             while (consp cell)
-             until (gethash cell seen)
-             do (setf (gethash cell seen) t)
-                (unless (zerop i)
-                  (write-char #\, stream))
-                (emit-json (car cell) stream visiting)
-                (incf i)))
+     (let ((i 0))
+       (do-list-items (item value)
+         (unless (zerop i)
+           (write-char #\, stream))
+         (emit-json item stream visiting)
+         (incf i)))
      (write-char #\] stream))
     (t
      (error 'yaml-encode-error

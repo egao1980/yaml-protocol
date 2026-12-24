@@ -23,7 +23,8 @@
    ALL true → vector of documents.
    OBJECT-CLASS is post-compose (see INITIALIZE-OBJECT).
    → (values TYPED RAW); TAGS is the tag registry (src/tags.lisp).
-   ORDERED true → mappings are FSET:REPLAY-MAPs in document key order."))
+   ORDERED true → mappings are alists in document key order (an empty
+   mapping stays an empty hash-table)."))
 
 (defun null-p (object)
   (json-protocol:null-p object))
@@ -34,15 +35,28 @@
 (defun false-p (object)
   (json-protocol:false-p object))
 
+(defun current-backend ()
+  "*YAML-BACKEND*, or YAML-BACKEND-MISSING when it is NIL (USE-VALUE: a
+   backend for this call; STORE-VALUE: install one, the native by default)."
+  (or *yaml-backend*
+      (restart-case
+          (error 'yaml-backend-missing
+                 :message "*yaml-backend* is NIL: call use-yaml-backend or bind one")
+        (use-value (backend)
+          :report "Use a YAML backend for this call."
+          backend)
+        (store-value (&optional (backend (make-instance 'native-yaml-backend)))
+          :report "Install the native YAML backend in *YAML-BACKEND*."
+          (setf *yaml-backend* backend)))))
+
 (defun %source-string (source)
-  (etypecase source
-    (string source)
-    ((vector (unsigned-byte 8))
-     (encoding-protocol:decode source))
-    (stream
-     (with-output-to-string (o)
-       (loop for c = (read-char source nil nil)
-             while c do (write-char c o))))))
+  "SOURCE (string, UTF-8 octets or character stream) as a string. Bad UTF-8
+   or a stream error is a YAML-PARSE-ERROR (the JSON one as its cause)."
+  (handler-case (json-protocol:source-text source)
+    (json-protocol:json-parse-error (e)
+      (error 'yaml-parse-error
+             :message (format nil "YAML source: ~A" (json-protocol:json-error-message e))
+             :cause e))))
 
 (defclass native-yaml-backend (yaml-backend) ()
   (:documentation "Built-in YAML 1.2 parser/emitter (JSON-compatible Core schema)."))
@@ -50,34 +64,67 @@
 (defun make-yaml-backend ()
   (make-instance 'native-yaml-backend))
 
-(defun initialize-object (class table)
-  "Post-compose object initialization. CLASS is:
-   - NIL — leave the composed value (hash-table / vector / scalar)
-   - a function designator — (FUNCALL CLASS composed)
-   - a class designator — MAKE-INSTANCE with keyword initargs from mapping
-     keys (STRING-UPCASE interned in KEYWORD). Nested mappings stay
-     hash-tables. Non-mapping root → yaml-parse-error."
-  (cond
-    ((null class) table)
-    ((functionp class) (funcall class table))
-    ((and (symbolp class) (fboundp class) (not (find-class class nil)))
-     (funcall class table))
-    ((not (%map-p table))
-     (error 'yaml-parse-error
-            :message "object-class requires a mapping at the document root"))
-    (t
-     (apply #'make-instance class
-            (loop for (k . v) in (%map-entries table nil)
-                  collect (intern (string-upcase (if (stringp k)
-                                                     k
-                                                     (princ-to-string k)))
-                                  :keyword)
-                  collect v)))))
+(defgeneric initialize-object (class mapping)
+  (:documentation "Post-compose object initialization for DECODE's OBJECT-CLASS.
+   Methods: NIL leaves the composed value; a function is called on it; a
+   symbol naming a class, or a class, gets MAKE-INSTANCE with one keyword
+   initarg per mapping key (a symbol naming only a function is called).
+   Users may add methods for their own designators.
+
+   Key → initarg: the keyword whose name is the key upcased, looked up with
+   FIND-SYMBOL (never interned, so untrusted input cannot grow KEYWORD).
+   A key with no such keyword signals YAML-OBJECT-KEY-ERROR (CONTINUE skips
+   it, USE-VALUE gives the initarg). A keyword that the class does not
+   accept fails in MAKE-INSTANCE, reported as a YAML-PARSE-ERROR. Nested
+   mappings stay hash-tables; a non-mapping root is a YAML-PARSE-ERROR.
+   This is the light path; schema-protocol models give typed slots."))
+
+(defmethod initialize-object ((class null) mapping)
+  mapping)
+
+(defmethod initialize-object ((class function) mapping)
+  (funcall class mapping))
+
+(defmethod initialize-object ((class symbol) mapping)
+  (let ((found (find-class class nil)))
+    (cond (found (initialize-object found mapping))
+          ((fboundp class) (funcall class mapping))
+          (t (error 'yaml-parse-error
+                    :message (format nil "object-class ~S names no class or function"
+                                     class))))))
+
+(defun %key-initarg (key class)
+  "The keyword for mapping KEY, or the restart's choice; NIL skips it."
+  (let ((name (string-upcase (if (stringp key) key (princ-to-string (stringify-key key))))))
+    (or (find-symbol name :keyword)
+        (restart-case (error 'yaml-object-key-error
+                             :key key :object-class class
+                             :message (format nil "unknown key ~S" key))
+          (continue ()
+            :report "Skip this key."
+            nil)
+          (use-value (initarg)
+            :report "Pass another initarg for this key."
+            :interactive (lambda () (list (read *query-io*)))
+            initarg)))))
+
+(defmethod initialize-object ((class class) mapping)
+  (unless (%map-p mapping)
+    (error 'yaml-parse-error
+           :message "object-class requires a mapping at the document root"))
+  (let ((initargs (loop for (k . v) in (%map-entries mapping nil)
+                        for initarg = (%key-initarg k (class-name class))
+                        when initarg
+                          collect initarg and collect v)))
+    (handler-case (apply #'make-instance class initargs)
+      (program-error (e)
+        (error 'yaml-parse-error
+               :cause e
+               :message (format nil "cannot make ~S from the mapping: ~A"
+                                (class-name class) e))))))
 
 (defun parse-events (source)
-  "Parse SOURCE to packed YAML-EVENTS (stride 7). Box with BOX-EVENTS."
-  (unless *yaml-backend*
-    (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
+  "Parse SOURCE to packed YAML-EVENTS (stride +EV-STRIDE+). Box with BOX-EVENTS."
   (json-protocol:with-json-translation (yaml-parse-error :prefix "YAML parse failed")
     (parse-events-from-string (%source-string source))))
 
@@ -140,9 +187,7 @@
   "Encode VALUE as YAML. Default STYLE is :block. :json is optional.
    YAML-TAGGED values and objects of a type registered in TAGS are written
    with their tag (:json writes the content only)."
-  (unless *yaml-backend*
-    (error 'yaml-encode-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-encode *yaml-backend* value :stream stream :style style :tags tags))
+  (backend-encode (current-backend) value :stream stream :style style :tags tags))
 
 (defun decode (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
   "Decode the first YAML 1.2 document. Valid JSON is valid YAML.
@@ -151,19 +196,15 @@
    → (values TYPED RAW). TYPED keeps non-core tags (YAML-TAGGED, or the
    object a decode handler in TAGS builds); RAW is the tag-free JSON graph,
    EQ to TYPED when the document has no such tag.
-   ORDERED true → mappings are FSET:REPLAY-MAPs in document key order
-   (encode writes them in that order)."
-  (unless *yaml-backend*
-    (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-decode *yaml-backend* source :object-class object-class :tags tags
-                                        :ordered ordered))
+   ORDERED true → mappings are alists in document key order (encode writes
+   them in that order); an empty mapping stays an empty hash-table."
+  (backend-decode (current-backend) source :object-class object-class :tags tags
+                                           :ordered ordered))
 
 (defun decode-all (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
   "Decode every YAML document in SOURCE → (values TYPED-VECTOR RAW-VECTOR)."
-  (unless *yaml-backend*
-    (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-decode *yaml-backend* source :all t :object-class object-class :tags tags
-                                        :ordered ordered))
+  (backend-decode (current-backend) source :all t :object-class object-class :tags tags
+                                           :ordered ordered))
 
 (defun encode-to-octets (value &key (style *default-yaml-style*) (tags *yaml-tags*))
   (encoding-protocol:encode (encode value :style style :tags tags)))

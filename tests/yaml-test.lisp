@@ -71,6 +71,58 @@
   (ok (= 255 (decode "0xff")))
   (ok (= 8 (decode "0o10"))))
 
+;;; yaml-protocol#39: Core schema int is [-+]?[0-9]+ | 0o[0-7]+ | 0x[0-9a-fA-F]+.
+(deftest core-schema-integers
+  (loop for (text want) in '(("0X1F" "0X1F") ("0O17" "0O17")
+                             ("-0x1F" "-0x1F") ("+0x1F" "+0x1F")
+                             ("-0o17" "-0o17") ("+0o17" "+0o17")
+                             ("007" 7) ("-007" -7) ("+007" 7) ("00" 0)
+                             ("0" 0) ("-0" 0) ("+12" 12)
+                             ("0o17" 15) ("0x1F" 31) ("0x" "0x") ("0o" "0o")
+                             ("0x1G" "0x1G") ("0o8" "0o8"))
+        do (ok (equal want (decode text)) text))
+  (dolist (s '("0X1F" "0O17" "-0x1F" "+0x1F" "007" "-007"))
+    (ok (equal s (decode (encode s))) s)))
+
+;;; yaml-protocol#49: only a lone ~ is null.
+(deftest tilde-prefix-is-a-string
+  (let ((m (decode (format nil "home: ~~/bin~%user: ~~bob~%n: ~~~%"))))
+    (ok (equal "~/bin" (gethash "home" m)))
+    (ok (equal "~bob" (gethash "user" m)))
+    (ok (eq :null (gethash "n" m))))
+  (ok (equalp #("~/a" "~x y" :null) (decode (format nil "- ~~/a~%- ~~x y~%- ~~~%"))))
+  (ok (equalp #("~/a" :null) (decode "[~/a, ~]")))
+  (ok (equal '("~/a") (loop for k being the hash-keys of (decode (format nil "~~/a: 1~%"))
+                            collect k)))
+  (ok (equal '("null") (loop for k being the hash-keys of (decode (format nil "~~: 1~%"))
+                             collect k)))
+  (ok (eq :null (decode "~")))
+  (ok (equal "~/bin" (decode (encode "~/bin"))))
+  (ok (equal "~" (decode (encode "~")))))
+
+;;; yaml-protocol#45: each Core schema spelling resolves alike plain and tagged.
+(deftest core-spellings-plain-and-tagged
+  (flet ((same (tag spellings test)
+           (dolist (s spellings)
+             (let ((plain (decode s))
+                   (tagged (decode (format nil "!!~A ~A" tag s))))
+               (ok (funcall test plain) (format nil "plain ~A" s))
+               (ok (equalp plain tagged) (format nil "!!~A ~A" tag s))))))
+    (same "null" '("~" "null" "Null" "NULL") (lambda (v) (eq v :null)))
+    (same "bool" '("true" "True" "TRUE") (lambda (v) (eq v t)))
+    (same "bool" '("false" "False" "FALSE") #'null)
+    (same "float" '(".inf" ".Inf" ".INF" "+.inf" "+.Inf" "+.INF")
+          (lambda (v) (and (floatp v) (float-features:float-infinity-p v) (plusp v))))
+    (same "float" '("-.inf" "-.Inf" "-.INF")
+          (lambda (v) (and (floatp v) (float-features:float-infinity-p v) (minusp v))))
+    (same "int" '("0" "12" "-3" "0o17" "0x1F") #'integerp)
+    (same "float" '("1.5" "-2e3" ".5") #'floatp))
+  (dolist (s '(".nan" ".NaN" ".NAN"))
+    (ok (float-features:float-nan-p (decode s)))
+    (ok (float-features:float-nan-p (decode (format nil "!!float ~A" s)))))
+  (ok (equal "yes" (decode "!!str yes")))
+  (ok (equal "12" (decode "! 12"))))
+
 (deftest yaml-quoted
   (ok (string= "a:b" (decode "\"a:b\"")))
   (ok (string= "it's" (decode "'it''s'")))
@@ -189,6 +241,67 @@
       (ok (= 2 (gethash "b" item)))
       (ok (= 3 (gethash "c" item))))))
 
+;;; yaml-protocol#37: merge keys with inline values, and sequence order.
+(defun %merged (text key &key ordered)
+  "The mapping under KEY as a sorted alist, through DECODE and through
+   COMPOSE-EVENTS; both must agree."
+  (flet ((entries (m)
+           (sort (if (hash-table-p m)
+                     (loop for k being the hash-keys of m using (hash-value v)
+                           collect (cons k v))
+                     (copy-list m))
+                 #'string< :key #'car))
+         (child (doc)
+           (if (hash-table-p doc)
+               (gethash key doc)
+               (cdr (assoc key doc :test #'equal)))))
+    (let ((a (entries (child (decode text :ordered ordered))))
+          (b (entries (child (compose-events (parse-events text)
+                                             :ordered ordered)))))
+      (values a b))))
+
+(deftest merge-key-inline-and-sequence-order
+  (dolist (ordered '(nil t))
+    (dolist (case
+                (list
+                 (list (format nil "c:~%  <<: {x: 1}~%  q: 3~%")
+                       '(("q" . 3) ("x" . 1)))
+                 (list (format nil "a: &a {x: 1}~%b: &b {x: 2}~%c:~%  <<: [*a, *b]~%")
+                       '(("x" . 1)))
+                 (list (format nil "c:~%  <<: [{x: 1, y: 1}, {x: 2, z: 2}]~%")
+                       '(("x" . 1) ("y" . 1) ("z" . 2)))
+                 (list (format nil "c:~%  <<:~%    x: 1~%    y: 1~%  x: 9~%")
+                       '(("x" . 9) ("y" . 1)))
+                 (list (format nil "c:~%  x: 9~%  <<: {x: 1, y: 1}~%")
+                       '(("x" . 9) ("y" . 1)))
+                 (list (format nil "c: {<<: [{x: 1}, {x: 2}], w: 0}~%")
+                       '(("w" . 0) ("x" . 1)))))
+      (destructuring-bind (text want) case
+        (multiple-value-bind (a b) (%merged text "c" :ordered ordered)
+          (ok (equal want a) (format nil "decode ~S ordered ~A" text ordered))
+          (ok (equal want b) (format nil "compose ~S ordered ~A" text ordered)))))))
+
+;;; yaml-protocol#38: numbers do not depend on the caller's printer.
+(deftest numbers-ignore-ambient-printer
+  (let ((keys (decode (format nil "1.5: a~%.inf: c~%1e3: d~%0x1F: e~%255: f~%"))))
+    (ok (equal '(".inf" "1.5" "1000.0" "255" "31")
+               (sort (loop for k being the hash-keys of keys collect k) #'string<))))
+  (flet ((both (thunk)
+           (let ((want (with-standard-io-syntax (funcall thunk))))
+             (ok (equal want (let ((*print-base* 16)) (funcall thunk))))
+             (ok (equal want (let ((*print-base* 2) (*print-radix* t)) (funcall thunk))))
+             (ok (equal want (let ((*read-default-float-format* 'double-float))
+                               (funcall thunk)))))))
+    (both (lambda () (encode 255)))
+    (both (lambda () (encode #(5 10))))
+    (both (lambda () (encode #(5 10) :style :json)))
+    (both (lambda () (encode '((1 . "a") (1.5d0 . "b")))))
+    (both (lambda () (let ((h (decode "255: a")))
+                       (loop for k being the hash-keys of h collect k)))))
+  (ok (equal (format nil "255~%") (let ((*print-base* 16)) (encode 255))))
+  (ok (equal '("255") (let ((*print-base* 16))
+                        (loop for k being the hash-keys of (decode "255: a") collect k)))))
+
 (defclass %yaml-person ()
   ((name :initarg :name :reader %person-name)
    (age :initarg :age :reader %person-age)))
@@ -201,6 +314,47 @@
     (ok (= 36 (%person-age p))))
   (let ((ht (decode (format nil "name: Ada~%"))))
     (ok (hash-table-p ht))))
+
+;;; yaml-protocol#35: no interning from input; unknown keys are typed errors.
+(defun %keyword-count ()
+  (let ((n 0)) (do-symbols (s :keyword) (declare (ignore s)) (incf n)) n))
+
+(deftest object-class-does-not-intern-keys
+  (let* ((text (with-output-to-string (o)
+                 (format o "name: Ada~%")
+                 (dotimes (i 10000)
+                   (format o "k~36R-~D-yp35: ~D~%" (random (expt 36 8)) i i))))
+         (before (%keyword-count)))
+    (handler-bind ((yaml-object-key-error #'continue))
+      (let ((p (decode text :object-class '%yaml-person)))
+        (ok (string= "Ada" (%person-name p)))))
+    ;; Other threads may intern a few keywords meanwhile; interning the
+    ;; document keys would add 10,000.
+    (ok (< (- (%keyword-count) before) 100))))
+
+(deftest object-class-unknown-key
+  (let ((text (format nil "name: Ada~%nickname-yp35: A~%")))
+    (ok (signals (decode text :object-class '%yaml-person) 'yaml-object-key-error))
+    (ok (signals (decode text :object-class '%yaml-person) 'yaml-parse-error))
+    (ok (equal "nickname-yp35"
+               (handler-case (decode text :object-class '%yaml-person)
+                 (yaml-object-key-error (e) (yaml-object-key-error-key e)))))
+    (let ((p (handler-bind ((yaml-object-key-error #'continue))
+               (decode text :object-class '%yaml-person))))
+      (ok (string= "Ada" (%person-name p))))
+    (let ((p (handler-bind ((yaml-object-key-error
+                              (lambda (e) (declare (ignore e)) (use-value :age))))
+               (decode text :object-class '%yaml-person))))
+      (ok (equal "A" (%person-age p)))))
+  ;; A key that is a keyword but not an initarg of the class.
+  (ok (signals (decode (format nil "name: Ada~%test: 1~%") :object-class '%yaml-person)
+               'yaml-parse-error))
+  ;; Generic: functions, NIL and user methods.
+  (ok (= 3 (initialize-object (lambda (m) (hash-table-count m))
+                              (decode (format nil "a: 1~%b: 2~%c: 3~%")))))
+  (ok (hash-table-p (initialize-object nil (decode "a: 1"))))
+  (ok (typep (initialize-object (find-class '%yaml-person) (decode "name: Ada"))
+             '%yaml-person)))
 
 (deftest yaml-alias-is-eq
   "Compose shares the object. Cycles are allowed."
@@ -611,3 +765,121 @@ same single."
       (ok (vectorp (compose-events events)))
       (let ((*yaml-max-depth* 10))
         (ok (signals (compose-events events) 'yaml-parse-limit-error))))))
+
+;;; yaml-protocol#44: parse errors carry offset, line and column.
+(defun %parse-error-of (text)
+  (handler-case (progn (decode text) nil)
+    (yaml-parse-error (e) e)))
+
+(deftest parse-error-position
+  (let ((e (%parse-error-of (format nil "a: 1~%b: [1, 2~%c: 3~%"))))
+    (ok (typep e 'yaml-parse-error))
+    (ok (eql 14 (yaml-parse-error-position e)))
+    (ok (eql 3 (yaml-parse-error-line e)))
+    (ok (eql 0 (yaml-parse-error-column e)))
+    (ok (equal "expected , or ] in flow sequence" (yaml-error-message e)))
+    (ok (search "line 3, column 0" (princ-to-string e))))
+  ;; CRLF counts once per break (lone CR: yaml-protocol#58).
+  (dolist (nl (list (format nil "~C~C" #\Return #\Newline)
+                    (string #\Newline)))
+    (let ((e (%parse-error-of (format nil "a: 1~Ab: [1, 2~Ac: 3~A" nl nl nl))))
+      (ok (eql 3 (yaml-parse-error-line e)) (format nil "~S" nl))
+      (ok (eql 0 (yaml-parse-error-column e)))))
+  (let ((e (%parse-error-of (format nil "a: 1~%b:   *x~%"))))
+    (ok (typep e 'yaml-parse-error))
+    (ok (eql 2 (yaml-parse-error-line e)))
+    (ok (integerp (yaml-parse-error-column e))))
+  (let ((e (handler-case (progn (parse-events "[1, 2") nil)
+             (yaml-parse-error (e) e))))
+    (ok (eql 1 (yaml-parse-error-line e)))
+    (ok (eql 5 (yaml-parse-error-column e)))))
+
+;;; yaml-protocol#41: compose-events checks depth and malformed streams.
+(deftest compose-events-depth-and-malformed
+  (let ((events (let ((*yaml-max-depth* nil)) (parse-events (%deep 50 "[" "]")))))
+    (ok (signals (let ((*yaml-max-depth* 10)) (compose-events events))
+                 'yaml-parse-limit-error))
+    (ok (vectorp (compose-events events))))
+  (let ((boxed (box-events (parse-events "[1, {a: 2}]"))))
+    ;; Drop -SEQ -DOC -STR: unclosed collection.
+    (ok (signals (compose-events (subseq boxed 0 (- (length boxed) 3)))
+                 'yaml-parse-error))
+    ;; Drop -DOC -STR: missing document end.
+    (ok (signals (compose-events (subseq boxed 0 (- (length boxed) 2)))
+                 'yaml-parse-error))
+    ;; No +STR.
+    (ok (signals (compose-events (subseq boxed 1)) 'yaml-parse-error))
+    ;; An end with nothing open.
+    (ok (signals (compose-events (concatenate 'vector (subseq boxed 0 2)
+                                              (vector (elt boxed (- (length boxed) 3)))))
+                 'yaml-parse-error))))
+
+;;; yaml-protocol#42: one list walker and one child walk for every pass.
+(deftest node-walkers-agree
+  ;; A dotted tail is the last item in both styles.
+  (ok (equalp #(1 2 3) (decode (encode '(1 2 . 3)))))
+  (let ((json:*json-backend* nil))
+    (ok (equalp #(1 2 3) (decode (encode '(1 2 . 3) :style :json))))
+    (ok (equal "[1,2,3]" (encode '(1 2 . 3) :style :json))))
+  ;; A cycle through a hash-table key.
+  (let* ((h (make-hash-table :test #'equal))
+         (k (vector 1 h)))
+    (setf (gethash k h) 1)
+    (ok (graph-cyclic-p h))
+    (ok (signals (encode h :style :json) 'yaml-encode-error)))
+  ;; A circular list is a cycle.
+  (let ((l (list 1 2)))
+    (setf (cddr l) l)
+    (ok (graph-cyclic-p l)))
+  (ok (not (graph-cyclic-p (list 1 (vector 2) (list 3 4)))))
+  ;; Shared nodes stay shared through the raw copy and ordered mode.
+  (multiple-value-bind (typed raw)
+      (decode (format nil "a: &x !t [1]~%b: *x~%c: &y {k: 1}~%d: *y~%"))
+    (declare (ignore typed))
+    (ok (eq (gethash "a" raw) (gethash "b" raw)))
+    (ok (eq (gethash "c" raw) (gethash "d" raw))))
+  (let ((v (decode (format nil "a: &y {k: 1}~%b: *y~%") :ordered t)))
+    (ok (eq (cdr (assoc "a" v :test #'equal)) (cdr (assoc "b" v :test #'equal))))))
+
+;;; yaml-protocol#56: one escape table for reading and writing.
+(deftest double-quoted-escape-table
+  (loop for (letter . code) in yaml-protocol::+double-quoted-escapes+
+        for text = (format nil "\"a\\~Cb\"" letter)
+        do (ok (equal (format nil "a~Cb" (code-char code)) (decode text))
+               (format nil "\\~C" letter)))
+  (loop for (nil . code) in yaml-protocol::+double-quoted-escapes+
+        for s = (format nil "x~Cy" (code-char code))
+        do (ok (equal s (decode (encode s))) (format nil "round trip ~D" code))
+           (let ((json:*json-backend* nil))
+             (ok (equal s (decode (encode s :style :json)))
+                 (format nil "json round trip ~D" code))))
+  (ok (signals (decode "\"\\q\"") 'yaml-parse-error))
+  (ok (equal (string (code-char #x263A)) (decode "\"\\u263A\"")))
+  (ok (equal (string (code-char #x1F600)) (decode "\"\\U0001F600\"")))
+  (ok (equal "A" (decode "\"\\x41\""))))
+
+;;; yaml-protocol#55: a missing backend is a recoverable set-up error.
+(deftest missing-backend-restarts
+  (let ((*yaml-backend* nil))
+    (ok (signals (decode "a") 'yaml-backend-missing))
+    (ok (signals (encode 1) 'yaml-backend-missing))
+    (ok (equal "a" (handler-bind ((yaml-backend-missing
+                                    (lambda (c) (declare (ignore c))
+                                      (use-value (make-instance 'yaml-protocol::native-yaml-backend)))))
+                     (decode "a"))))
+    (ok (null *yaml-backend*))
+    (ok (equal "b" (handler-bind ((yaml-backend-missing
+                                    (lambda (c) (declare (ignore c)) (invoke-restart 'store-value))))
+                     (decode "b"))))
+    (ok (typep *yaml-backend* 'yaml-protocol::native-yaml-backend))))
+
+(deftest serdes-empty-stream-eof-twice
+  (with-input-from-string (s "")
+    (let ((in (serdes-protocol:make-input-stream s :format :yaml)))
+      (ok (eq :eof (serdes-protocol:stream-decode-value in)))
+      (ok (eq :eof (serdes-protocol:stream-decode-value in)))))
+  (with-input-from-string (s (format nil "a: 1~%---~%b~%"))
+    (let ((in (serdes-protocol:make-input-stream s :format :yaml)))
+      (ok (hash-table-p (serdes-protocol:stream-decode-value in)))
+      (ok (equal "b" (serdes-protocol:stream-decode-value in)))
+      (ok (eq :eof (serdes-protocol:stream-decode-value in))))))

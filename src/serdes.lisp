@@ -19,8 +19,8 @@
   (decode source :object-class object-class))
 
 (defclass yaml-character-input-stream (serdes-protocol:serdes-character-input-stream)
-  ((buffer :initform nil :accessor yaml-stream-buffer)
-   (docs :initform nil :accessor yaml-stream-docs)
+  ((docs :initform :unread :accessor yaml-stream-docs
+         :documentation "The decoded documents, or :UNREAD before the first read.")
    (index :initform 0 :accessor yaml-stream-index)))
 
 (defclass yaml-character-output-stream (serdes-protocol:serdes-character-output-stream)
@@ -44,16 +44,11 @@
                  :underlying underlying
                  :backend backend))
 
-(defun %slurp-char-stream (s)
-  (with-output-to-string (o)
-    (loop for c = (read-char s nil nil)
-          while c do (write-char c o))))
-
 (defun %ensure-docs (stream)
-  (unless (yaml-stream-docs stream)
-    (let ((text (%slurp-char-stream (serdes-protocol:underlying-stream stream))))
-      (setf (yaml-stream-docs stream) (decode-all text)
-            (yaml-stream-index stream) 0))))
+  (when (eq (yaml-stream-docs stream) :unread)
+    (setf (yaml-stream-docs stream)
+          (decode-all (serdes-protocol:underlying-stream stream))
+          (yaml-stream-index stream) 0)))
 
 (defmethod serdes-protocol:stream-decode-value ((stream yaml-character-input-stream) &key)
   (%ensure-docs stream)

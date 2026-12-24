@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.8.0** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.9.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -24,6 +24,15 @@ YAML 1.2 Core scalars (`NO` is a string, not boolean).
 Loading registers the serdes format `:yaml`; it does not change `serdes-protocol:*serdes-format*`. Call `(yaml-protocol:use-yaml-serdes-backend)` to make YAML the image default (since 0.8.0, #27).
 
 `decode`, `decode-all`, `parse-events` and `compose-events` refuse collections nested deeper than `*yaml-max-depth*` (default 1000, `nil` = no limit) with `yaml-parse-limit-error`, a `yaml-parse-error` and a `json-protocol:json-parse-limit-error` (limit `:max-depth`). Plain scalars never go through the Lisp reader unless they match the Core float pattern, so outside text interns no symbols and `*read-base*` does not change numbers. Concurrent calls in different threads are safe (0.8.0, #25 #26 #28).
+
+0.9.0:
+
+- Core schema per YAML 1.2.2 10.3.2: `007` is 7; `0X1F`, `0O7`, `+0x1` are strings; only a lone `~` is null (`~/bin` is a string) (#39 #49). An explicit `!!int` / `!!float` / `!!bool` / `!!null` that does not fit its text signals `yaml-tag-error` (#50).
+- Numbers print in base 10 whatever `*print-base*` / `*print-radix*` say (#38).
+- `<<`: an inline mapping merges like an alias; in a sequence the earlier item wins (#37).
+- `yaml-parse-error` has `yaml-parse-error-position`, `-line`, `-column`, also for composer errors (#44).
+- `compose-events` runs the same composer as `decode` and checks the event stream (#41).
+- `*yaml-backend*` = `nil` signals `yaml-backend-missing` with `use-value` / `store-value` (`current-backend`, #55).
 
 ## Events
 
@@ -50,7 +59,7 @@ Compose **always** builds this Lisp graph (same as json-protocol):
 | int / float | integer / double-float |
 | string | string |
 | alias | the **same** object (`eq`) — not a copy |
-| `<<` | compose-time merge; existing keys win |
+| `<<` | compose-time merge; existing keys win, then earlier sequence items |
 | other tag (`!Ref x`, `!!binary …`) | `yaml-tagged` (tag + content), or what its registered handler builds — see [Tags](#tags) |
 
 Anchors are registered **before** a collection is filled, so `&a [1, *a]` and `&m {self: *m}` are cyclic graphs. Hash-tables and vectors (and cons) are references; `eq` is identity.
@@ -66,7 +75,7 @@ Strings are plain only when both this decoder (YAML 1.2 Core) and a YAML 1.1 rea
 | Value | Effect |
 |-------|--------|
 | `nil` (default) | leave the composed value |
-| class designator | `make-instance` with initargs = each mapping key, `string-upcase` interned in `keyword`, + value. Nested mappings stay hash-tables. Non-mapping root → `yaml-parse-error`. |
+| class designator | `make-instance` with initargs = each mapping key's `string-upcase` keyword, + value. Keys are looked up, never interned: an unknown key signals `yaml-object-key-error` (`continue` skips it, `use-value` gives an initarg). Nested mappings stay hash-tables. Non-mapping root → `yaml-parse-error`. |
 | function (or fbound symbol that is not a class) | `(funcall fn composed)` — use this for graphs, nested classes, validation |
 
 Same on `decode`, `decode-all` (per document), `decode-octets`, and serdes-protocol `:yaml`.

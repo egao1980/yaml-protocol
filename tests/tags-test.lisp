@@ -115,6 +115,44 @@
                          (decode "!Int seven" :tags r)))
         "continue keeps the wrapper")))
 
+;;; yaml-protocol#50: an explicit core tag whose content does not fit.
+(deftest core-tag-mismatch-signals
+  (loop for (text kept) in (list '("!!int abc" "abc")
+                                 '("!!float abc" "abc")
+                                 '("!!bool yes" "yes")
+                                 '("!!int \" 12 \"" " 12 ")
+                                 '("!!null abc" "abc")
+                                 (list "!!str [1, 2]" #(1 2))
+                                 (list "!!int {a: 1}" nil)
+                                 (list "!!map [1]" #(1))
+                                 '("!!seq abc" "abc"))
+        do (ok (signals (decode text) 'yaml-tag-error) text)
+           (let ((v (handler-bind ((yaml-tag-error #'continue)) (decode text))))
+             (ok (if (hash-table-p v)
+                     (= 1 (gethash "a" v))
+                     (equalp kept v))
+                 (format nil "continue ~A" text)))
+           (ok (eq :x (handler-bind ((yaml-tag-error (lambda (e)
+                                                       (declare (ignore e))
+                                                       (use-value :x))))
+                        (decode text)))
+               (format nil "use-value ~A" text)))
+  (ok (eql 12 (decode "!!int \"12\"")))
+  (ok (eql 1.5d0 (decode "!!float \"1.5\"")))
+  (ok (eql 1.0d0 (decode "!!float 1")))
+  (ok (eq t (decode "!!bool \"true\"")))
+  (ok (eq :null (decode "!!null \"\"")))
+  (ok (eq :null (decode "!!null")))
+  (ok (equal "12" (decode "!!str 12")))
+  (ok (equalp #(1) (decode "!!seq [1]")))
+  (ok (hash-table-p (decode "!!map {a: 1}")))
+  (ok (equalp #(1) (decode "! [1]")))
+  ;; compose-events goes through the same check.
+  (ok (signals (compose-events (parse-events "!!int abc")) 'yaml-tag-error))
+  (ok (search "does not fit"
+              (handler-case (decode "!!int abc")
+                (yaml-tag-error (e) (princ-to-string e))))))
+
 (deftest errors-keep-type-and-restarts
   ;; #36: translation runs in HANDLER-BIND; programming errors pass as they are.
   (let ((r (make-yaml-tag-registry)))
