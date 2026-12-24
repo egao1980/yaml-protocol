@@ -84,6 +84,22 @@
   (dolist (s '("0X1F" "0O17" "-0x1F" "+0x1F" "007" "-007"))
     (ok (equal s (decode (encode s))) s)))
 
+;;; yaml-protocol#49: only a lone ~ is null.
+(deftest tilde-prefix-is-a-string
+  (let ((m (decode (format nil "home: ~~/bin~%user: ~~bob~%n: ~~~%"))))
+    (ok (equal "~/bin" (gethash "home" m)))
+    (ok (equal "~bob" (gethash "user" m)))
+    (ok (eq :null (gethash "n" m))))
+  (ok (equalp #("~/a" "~x y" :null) (decode (format nil "- ~~/a~%- ~~x y~%- ~~~%"))))
+  (ok (equalp #("~/a" :null) (decode "[~/a, ~]")))
+  (ok (equal '("~/a") (loop for k being the hash-keys of (decode (format nil "~~/a: 1~%"))
+                            collect k)))
+  (ok (equal '("null") (loop for k being the hash-keys of (decode (format nil "~~: 1~%"))
+                             collect k)))
+  (ok (eq :null (decode "~")))
+  (ok (equal "~/bin" (decode (encode "~/bin"))))
+  (ok (equal "~" (decode (encode "~")))))
+
 (deftest yaml-quoted
   (ok (string= "a:b" (decode "\"a:b\"")))
   (ok (string= "it's" (decode "'it''s'")))

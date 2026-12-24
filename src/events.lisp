@@ -211,7 +211,7 @@
       (cond
         ((or (char<= #\0 c #\9) (char= c #\+) (char= c #\-) (char= c #\.))
          (or (%core-integer s) (%core-float s) s))
-        ((or (char= c #\~)
+        ((or (and (= n 1) (char= c #\~))
              (and (= n 4) (or (string= s "null") (string= s "Null")
                               (string= s "NULL") (string= s "true")
                               (string= s "True") (string= s "TRUE"))))
