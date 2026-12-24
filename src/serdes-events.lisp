@@ -28,10 +28,22 @@
               :documentation "Nesting limit in force at construction, or NIL.")
    (max-string-length :initarg :max-string-length :initform nil
                       :type (or null (integer 0))
-                      :documentation "Longest key or string value, or NIL."))
+                      :documentation "Longest key or string value, or NIL.")
+   (announced :initform (make-hash-table :test #'equal)
+              :documentation "Anchor name → node of the latest :ANCHOR in this document.")
+   (next :initform nil
+         :documentation "The node whose :ANCHOR was just given; walked next.")
+   (next-p :initform nil :type boolean)
+   (incomplete :initarg :incomplete :initform nil
+               :documentation "The YAML-SYNTAX-ERROR a :PARTIAL T parse closed, or NIL.")
+   (eof :initform nil :type boolean
+        :documentation "True once PARSE-NEXT-EVENT gave EOF."))
   (:documentation "Pull parser of serdes events over YAML text. Several
-documents give their roots' events back to back; aliases replay the anchored
-node; non-core tags are dropped as in RAW."))
+documents give their roots' events back to back; non-core tags are dropped as
+in RAW. :ALIASES :REPLAY (default): aliases replay the anchored node.
+:ALIASES :REFERENCE: :ANCHOR before each anchored node, :REFERENCE at each
+alias in node position (a recursive alias too); keys stay strings and merges
+stay expanded."))
 
 (defun %event-source-text (source)
   "SOURCE as a string. A pathname is read as octets and decoded as
@@ -43,18 +55,26 @@ node; non-core tags are dropped as in RAW."))
       (%source-string source)))
 
 (defmethod serdes-protocol:backend-make-event-parser
-    ((backend yaml-serdes-backend) source &key max-depth max-string-length)
+    ((backend yaml-serdes-backend) source
+     &key max-depth max-string-length (aliases :replay) partial)
   "Compose SOURCE (string, octets, character stream or pathname) under
 *YAML-MAX-DEPTH*, bound to MAX-DEPTH when that is non-NIL. Malformed text and
-source nesting past the limit signal here; the rest at PARSE-NEXT-EVENT."
+source nesting past the limit signal here; the rest at PARSE-NEXT-EVENT.
+ALIASES is :REPLAY or :REFERENCE. PARTIAL true composes the closed text of a
+YAML-SYNTAX-ERROR (see DECODE); EVENT-PARSER-INCOMPLETE gives it after EOF."
   (check-type max-string-length (or null (integer 0)))
-  (let ((*yaml-max-depth* (or max-depth *yaml-max-depth*)))
-    (make-instance 'yaml-event-parser
-                   :backend backend :source source
-                   :max-depth *yaml-max-depth*
-                   :max-string-length max-string-length
-                   :documents (nth-value 1 (decode-all (%event-source-text source)
-                                                       :ordered t :tags nil)))))
+  (check-type aliases (member :replay :reference))
+  (let ((*yaml-max-depth* (or max-depth *yaml-max-depth*))
+        (*compose-references* (eq aliases :reference)))
+    (multiple-value-bind (typed raw incomplete)
+        (decode-all (%event-source-text source) :ordered t :tags nil :partial partial)
+      (declare (ignore typed))
+      (make-instance 'yaml-event-parser
+                     :backend backend :source source
+                     :max-depth *yaml-max-depth*
+                     :max-string-length max-string-length
+                     :documents raw
+                     :incomplete incomplete))))
 
 (defun %check-string (parser string)
   (let ((max (slot-value parser 'max-string-length)))
@@ -77,7 +97,8 @@ source nesting past the limit signal here; the rest at PARSE-NEXT-EVENT."
     (values (if (eq kind :array) :begin-array :begin-object) nil)))
 
 (defun %walk-node (parser node)
-  "The first event of NODE: a :VALUE, or the begin event of a collection."
+  "The first event of NODE: a :VALUE, the begin event of a collection, or for
+   a reference marker :ANCHOR / :REFERENCE."
   (cond ((stringp node) (values :value (%check-string parser node)))
         ((typep node 'yaml-sequence) (%walk-open parser node :array '()))
         ((consp node) (%walk-open parser node :object node))
@@ -85,6 +106,20 @@ source nesting past the limit signal here; the rest at PARSE-NEXT-EVENT."
          (%walk-open parser node :object
                      (loop for k being the hash-keys of node using (hash-value v)
                            collect (cons k v))))
+        ((%anchored-p node)
+         (with-slots (announced next next-p) parser
+           (setf (gethash (%anchored-name node) announced) (%anchored-node node)
+                 next (%anchored-node node)
+                 next-p t))
+         (values :anchor (%anchored-name node)))
+        ((%reference-p node)
+         ;; A reference only to the node the name last announced; else (a key
+         ;; anchor, a member a merge copied) the node is replayed.
+         (multiple-value-bind (target found)
+             (gethash (%reference-name node) (slot-value parser 'announced))
+           (if (and found (eql target (%reference-target node)))
+               (values :reference (%reference-name node))
+               (%walk-node parser (%reference-target node)))))
         (t (values :value node))))
 
 (defun %walk-close (parser kind)
@@ -95,12 +130,17 @@ source nesting past the limit signal here; the rest at PARSE-NEXT-EVENT."
 
 (defmethod serdes-protocol:parse-next-event ((parser yaml-event-parser))
   "→ (values EVENT VALUE); (values NIL NIL) at EOF and on every later call."
-  (with-slots (documents index stack) parser
+  (with-slots (documents index stack announced next next-p eof) parser
     (let ((frame (first stack)))
-      (cond ((null frame)
-             (if (< index (length documents))
-                 (%walk-node parser (aref documents (prog1 index (incf index))))
-                 (values nil nil)))
+      (cond (next-p
+             (setf next-p nil)
+             (%walk-node parser (shiftf next nil)))
+            ((null frame)
+             (cond ((< index (length documents))
+                    (clrhash announced) ; anchors are per document
+                    (%walk-node parser (aref documents (prog1 index (incf index)))))
+                   (t (setf eof t)
+                      (values nil nil))))
             ((eq (%walk-frame-kind frame) :array)
              (let ((node (%walk-frame-node frame))
                    (i (%walk-frame-index frame)))
@@ -121,8 +161,14 @@ source nesting past the limit signal here; the rest at PARSE-NEXT-EVENT."
                (values :object-key (%check-string parser key))))
             (t (%walk-close parser :object))))))
 
+(defmethod serdes-protocol:event-parser-incomplete ((parser yaml-event-parser))
+  "After EOF of a :PARTIAL T parser: the YAML-SYNTAX-ERROR that was closed,
+   or NIL."
+  (with-slots (eof incomplete) parser
+    (and eof incomplete)))
+
 (defmethod serdes-protocol:close-event-parser ((parser yaml-event-parser))
   "Drop the composed documents; later PARSE-NEXT-EVENT calls give EOF."
-  (with-slots (documents index stack depth) parser
-    (setf documents #() index 0 stack '() depth 0))
+  (with-slots (documents index stack depth next next-p) parser
+    (setf documents #() index 0 stack '() depth 0 next nil next-p nil))
   (call-next-method))

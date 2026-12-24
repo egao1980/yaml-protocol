@@ -18,13 +18,16 @@
    :json is optional (JSON-schema YAML), never the default.
    TAGS is the tag registry for registered types (src/tags.lisp)."))
 
-(defgeneric backend-decode (backend source &key all object-class tags ordered)
+(defgeneric backend-decode (backend source &key all object-class tags ordered partial)
   (:documentation "Decode SOURCE (string, octets, or character stream).
    ALL true → vector of documents.
    OBJECT-CLASS is post-compose (see INITIALIZE-OBJECT).
    → (values TYPED RAW); TAGS is the tag registry (src/tags.lisp).
    ORDERED true → mappings are alists in document key order (an empty
-   mapping stays an empty hash-table)."))
+   mapping stays an empty hash-table).
+   PARTIAL true → (values TYPED RAW INCOMPLETE): a YAML-SYNTAX-ERROR is
+   closed with SERDES-PROTOCOL:CLOSE-DOCUMENT and returned as INCOMPLETE
+   (NIL for a complete document)."))
 
 (defun null-p (object)
   (json-protocol:null-p object))
@@ -164,27 +167,34 @@
 (defmethod backend-decode ((backend native-yaml-backend) source
                            &key all object-class (tags *yaml-tags*)
                              (ordered *decode-ordered*)
-                             (duplicate-keys json-protocol:*json-duplicate-keys*))
+                             (duplicate-keys json-protocol:*json-duplicate-keys*)
+                             partial)
   (declare (ignore backend))
   (let ((*key-order* (and ordered (make-hash-table :test #'eq)))
         (json-protocol:*json-duplicate-keys* duplicate-keys)
         (*merged-keys* (make-hash-table :test #'eq)))
-    (%backend-decode source all object-class tags)))
+    (%backend-decode source all object-class tags partial)))
 
-(defun %backend-decode (source all object-class tags)
-  (multiple-value-bind (value tagged-p)
+(defun %backend-decode (source all object-class tags partial)
+  (multiple-value-bind (value tagged-p incomplete)
       (json-protocol:with-json-translation (yaml-parse-error :prefix "YAML parse failed")
-        (parse-yaml (%source-string source) :all all))
+        (let ((text (%source-string source)))
+          (if partial
+              (handler-bind ((yaml-syntax-error #'serdes-protocol:close-document))
+                (parse-yaml text :all all))
+              (parse-yaml text :all all))))
     ;; Outside the translation: tag handlers report their own failures.
     (multiple-value-bind (typed raw)
         (finish-documents (if all (coerce value 'list) (list value))
                           tagged-p tags all)
-      (values (cond
-                ((null object-class) typed)
-                (all
-                 (map 'vector (lambda (doc) (initialize-object object-class doc)) typed))
-                (t (initialize-object object-class typed)))
-              raw))))
+      (let ((typed (cond
+                     ((null object-class) typed)
+                     (all
+                      (map 'vector (lambda (doc) (initialize-object object-class doc)) typed))
+                     (t (initialize-object object-class typed)))))
+        (if partial
+            (values typed raw incomplete)
+            (values typed raw))))))
 
 (defun %emit (value stream emitter)
   (json-protocol:with-json-translation (yaml-encode-error :prefix "YAML encode failed")
@@ -226,7 +236,8 @@
   (backend-encode (current-backend) value :stream stream :style style :tags tags))
 
 (defun decode (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*)
-                        (duplicate-keys json-protocol:*json-duplicate-keys*))
+                        (duplicate-keys json-protocol:*json-duplicate-keys*)
+                        partial)
   "Decode the first YAML 1.2 document. Valid JSON is valid YAML.
    Empty / comment-only stream → :null.
    OBJECT-CLASS is optional post-compose initialization (see INITIALIZE-OBJECT).
@@ -237,25 +248,37 @@
    them in that order); an empty mapping stays an empty hash-table.
    DUPLICATE-KEYS: a repeated mapping key, as json-protocol: :BACKEND or
    :LAST (last wins), :FIRST, :ERROR (YAML-DUPLICATE-KEY-ERROR). `<<'
-   merges never count as repeats."
+   merges never count as repeats.
+   Text the grammar rejects signals YAML-SYNTAX-ERROR. When a document began
+   before the cut, SERDES-PROTOCOL:CLOSE-DOCUMENT is offered with it: the
+   text before the cut is read with its open quoted scalars and flow
+   collections closed. PARTIAL true invokes that restart and returns
+   (values TYPED RAW INCOMPLETE), INCOMPLETE the closed condition or NIL.
+   Nothing began (`@x', `]'): the error stands."
   (backend-decode (current-backend) source :object-class object-class :tags tags
                                            :ordered ordered
-                                           :duplicate-keys duplicate-keys))
+                                           :duplicate-keys duplicate-keys
+                                           :partial partial))
 
 (defun decode-all (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*)
-                            (duplicate-keys json-protocol:*json-duplicate-keys*))
-  "Decode every YAML document in SOURCE → (values TYPED-VECTOR RAW-VECTOR)."
+                            (duplicate-keys json-protocol:*json-duplicate-keys*)
+                            partial)
+  "Decode every YAML document in SOURCE → (values TYPED-VECTOR RAW-VECTOR).
+   PARTIAL true, as in DECODE: complete documents kept, the cut one closed,
+   and a third value INCOMPLETE."
   (backend-decode (current-backend) source :all t :object-class object-class :tags tags
                                            :ordered ordered
-                                           :duplicate-keys duplicate-keys))
+                                           :duplicate-keys duplicate-keys
+                                           :partial partial))
 
 (defun encode-to-octets (value &key (style *default-yaml-style*) (tags *yaml-tags*))
   (encoding-protocol:encode (encode value :style style :tags tags)))
 
 (defun decode-octets (octets &key object-class (tags *yaml-tags*) (ordered *decode-ordered*)
-                               (duplicate-keys json-protocol:*json-duplicate-keys*))
+                               (duplicate-keys json-protocol:*json-duplicate-keys*)
+                               partial)
   (decode octets :object-class object-class :tags tags :ordered ordered
-                 :duplicate-keys duplicate-keys))
+                 :duplicate-keys duplicate-keys :partial partial))
 
 (eval-when (:load-toplevel :execute)
   (use-yaml-backend))

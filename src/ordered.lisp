@@ -62,6 +62,14 @@ are updated in place."
      (with-node-memo (x memo :placeholder (same x))
        (setf (yaml-tagged-value x) (%to-ordered (yaml-tagged-value x) memo))
        same))
+    ((%reference-p x)
+     (with-node-memo (x memo :placeholder (same x))
+       (setf (%reference-target x) (%to-ordered (%reference-target x) memo))
+       same))
+    ((%anchored-p x)                 ; reference markers, :ALIASES :REFERENCE
+     (with-node-memo (x memo :placeholder (same x))
+       (setf (%anchored-node x) (%to-ordered (%anchored-node x) memo))
+       same))
     (t x)))
 
 ;;; Mappings of either kind, for the passes that read them.  An alist is

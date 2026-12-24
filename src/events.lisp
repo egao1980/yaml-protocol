@@ -391,21 +391,25 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
    earlier one wins over a later one (yaml.org/type/merge.html). Keys merged
    in are noted in *MERGED-KEYS*: an explicit key later replaces them
    without counting as a repeat."
-  (cond
-    ((hash-table-p src)
-     (dolist (k (%ordered-keys src))
-       (unless (nth-value 1 (gethash k dest))
-         (%note-new-key dest k)
-         (when *merged-keys*
-           (setf (gethash k (or (gethash dest *merged-keys*)
-                                (setf (gethash dest *merged-keys*)
-                                      (make-hash-table :test #'equal))))
-                 t))
-         (setf (gethash k dest) (gethash k src)))))
-    ((typep src 'yaml-sequence)
-     (loop for item across src
-           do (merge-mapping dest item)))
-    (t (error 'yaml-parse-error :message "<< merge value must be a mapping"))))
+  (let ((src (%unmark src)))
+    (cond
+      ((hash-table-p src)
+       (dolist (k (%ordered-keys src))
+         (unless (nth-value 1 (gethash k dest))
+           (%note-new-key dest k)
+           (when *merged-keys*
+             (setf (gethash k (or (gethash dest *merged-keys*)
+                                  (setf (gethash dest *merged-keys*)
+                                        (make-hash-table :test #'equal))))
+                   t))
+           ;; A member's own anchor is not announced again in the copy.
+           (setf (gethash k dest)
+                 (let ((v (gethash k src)))
+                   (if (%anchored-p v) (%anchored-node v) v))))))
+      ((typep src 'yaml-sequence)
+       (loop for item across src
+             do (merge-mapping dest item)))
+      (t (error 'yaml-parse-error :message "<< merge value must be a mapping")))))
 
 (defvar +merge-key+ (make-symbol "<<")
   "Composer stand-in for a plain `<<' mapping key (the merge key).")
@@ -608,11 +612,14 @@ the first document (:null when there is none)."
   (root :empty)
   (hint 16 :type fixnum)
   (depth 0 :type fixnum)
-  (tagged-p nil))
+  (tagged-p nil)
+  ;; *COMPOSE-REFERENCES* at creation: place reference markers.
+  (references-p nil))
 
 (defun make-live-composer (&optional (hint 16))
   (%make-live-composer :anchors (make-hash-table :test #'equal :size 8)
-                       :hint (max 8 hint)))
+                       :hint (max 8 hint)
+                       :references-p *compose-references*))
 
 (declaim (inline live-bind live-place))
 
@@ -643,6 +650,22 @@ the first document (:null when there is none)."
                    (lframe-pending-key frame) nil))))))
   object)
 
+(defun %mark (live object anchor)
+  "OBJECT, or an %ANCHORED around it when LIVE places reference markers and
+   the anchored OBJECT goes to a node slot."
+  (if (and anchor (live-composer-references-p live) (live-node-slot-p live))
+      (%anchored anchor object)
+      object))
+
+(defun live-node-slot-p (live)
+  "The next node goes to a root, a sequence item or a mapping value: not a
+   key, not the value of a `<<' key."
+  (let ((frame (car (live-composer-stack live))))
+    (or (null frame)
+        (eq (lframe-kind frame) :seq)
+        (and (not (lframe-want-key frame))
+             (not (eq (lframe-pending-key frame) +merge-key+))))))
+
 (defun live-doc-start (live)
   (clrhash (live-composer-anchors live))
   (setf (live-composer-root live) :empty
@@ -665,12 +688,15 @@ the first document (:null when there is none)."
              (lframe-want-key frame)
              (%merge-key-scalar-p value tag style))
         (live-place live +merge-key+)
-        (live-place live (live-bind live
-                                    (if (%kept-tag-p tag)
-                                        (progn (setf (live-composer-tagged-p live) t)
-                                               (make-yaml-tagged tag (or value "") style))
-                                        (%resolve-scalar-raw value tag style))
-                                    anchor)))))
+        (live-place live
+                    (%mark live
+                           (live-bind live
+                                      (if (%kept-tag-p tag)
+                                          (progn (setf (live-composer-tagged-p live) t)
+                                            (make-yaml-tagged tag (or value "") style))
+                                          (%resolve-scalar-raw value tag style))
+                                      anchor)
+                           anchor)))))
 
 (defun live-tag-node (live tag container)
   "CONTAINER, or a YAML-TAGGED around it for a kept TAG."
@@ -684,7 +710,9 @@ the first document (:null when there is none)."
     (when (eq val :missing)
       (error 'yaml-parse-error
              :message (format nil "unknown alias *~A" name)))
-    (live-place live val)))
+    (live-place live (if (and (live-composer-references-p live) (live-node-slot-p live))
+                         (%reference name val)
+                         val))))
 
 (defun live-open (live kind container node anchor)
   "Bind and place NODE (CONTAINER, possibly tagged), then push its frame.
@@ -706,7 +734,7 @@ the first document (:null when there is none)."
               (lframe-node frame) node
               (lframe-want-key parent) t
               (lframe-pending-key parent) nil)
-        (live-place live node))
+        (live-place live (%mark live node anchor)))
     (push frame (live-composer-stack live))))
 
 (defun live-close (live kind)

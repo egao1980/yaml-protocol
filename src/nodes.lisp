@@ -46,3 +46,26 @@
           while (consp cell)
           thereis (prog1 (gethash cell seen)
                     (setf (gethash cell seen) t)))))
+
+;;; Reference markers (yaml-protocol#63). Only the serdes event parser asks
+;;; for them (:ALIASES :REFERENCE); DECODE never sees one. In a node slot
+;;; (a root, a sequence item, a mapping value; never a key or a `<<' value)
+;;; the composer places %ANCHORED around an anchored node and %REFERENCE for
+;;; an alias. The anchor table keeps the real objects.
+
+(defvar *compose-references* nil
+  "True while the event parser composes for :ALIASES :REFERENCE.")
+
+(defstruct (%anchored (:constructor %anchored (name node)))
+  "NODE, written in the source with anchor NAME."
+  name node)
+
+(defstruct (%reference (:constructor %reference (name target)))
+  "An alias *NAME in the source; TARGET is the node it names."
+  name target)
+
+(defun %unmark (x)
+  "X without a top-level reference marker."
+  (cond ((%anchored-p x) (%anchored-node x))
+        ((%reference-p x) (%reference-target x))
+        (t x)))
