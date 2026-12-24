@@ -813,3 +813,30 @@ same single."
     (ok (signals (compose-events (concatenate 'vector (subseq boxed 0 2)
                                               (vector (elt boxed (- (length boxed) 3)))))
                  'yaml-parse-error))))
+
+;;; yaml-protocol#42: one list walker and one child walk for every pass.
+(deftest node-walkers-agree
+  ;; A dotted tail is the last item in both styles.
+  (ok (equalp #(1 2 3) (decode (encode '(1 2 . 3)))))
+  (let ((json:*json-backend* nil))
+    (ok (equalp #(1 2 3) (decode (encode '(1 2 . 3) :style :json))))
+    (ok (equal "[1,2,3]" (encode '(1 2 . 3) :style :json))))
+  ;; A cycle through a hash-table key.
+  (let* ((h (make-hash-table :test #'equal))
+         (k (vector 1 h)))
+    (setf (gethash k h) 1)
+    (ok (graph-cyclic-p h))
+    (ok (signals (encode h :style :json) 'yaml-encode-error)))
+  ;; A circular list is a cycle.
+  (let ((l (list 1 2)))
+    (setf (cddr l) l)
+    (ok (graph-cyclic-p l)))
+  (ok (not (graph-cyclic-p (list 1 (vector 2) (list 3 4)))))
+  ;; Shared nodes stay shared through the raw copy and ordered mode.
+  (multiple-value-bind (typed raw)
+      (decode (format nil "a: &x !t [1]~%b: *x~%c: &y {k: 1}~%d: *y~%"))
+    (declare (ignore typed))
+    (ok (eq (gethash "a" raw) (gethash "b" raw)))
+    (ok (eq (gethash "c" raw) (gethash "d" raw))))
+  (let ((v (decode (format nil "a: &y {k: 1}~%b: *y~%") :ordered t)))
+    (ok (eq (cdr (assoc "a" v :test #'equal)) (cdr (assoc "b" v :test #'equal))))))

@@ -44,31 +44,24 @@ empty hash-table: NIL would read back as false. Sequences and tagged nodes
 are updated in place."
   (cond
     ((hash-table-p x)
-     (multiple-value-bind (r found) (gethash x memo)
-       (if found
-           r
-           (let ((keys (remove-if-not (lambda (k) (nth-value 1 (gethash k x)))
-                                      (%ordered-keys x))))
-             (if (null keys)
-                 (setf (gethash x memo) x)
-                 (let ((head (list (cons nil nil))))
-                   (setf (gethash x memo) head)
-                   (loop for k in keys
-                         for cell = head then (setf (cdr cell) (list (cons nil nil)))
-                         do (setf (car (car cell)) (%to-ordered k memo)
-                                  (cdr (car cell)) (%to-ordered (gethash k x) memo)))
-                   head))))))
-    ((and (vectorp x) (not (stringp x)))
-     (unless (gethash x memo)
-       (setf (gethash x memo) x)
-       (loop for i from 0 below (length x)
-             do (setf (aref x i) (%to-ordered (aref x i) memo))))
-     x)
+     (with-node-memo (x memo :placeholder (head (if (zerop (hash-table-count x))
+                                                    x
+                                                    (list (cons nil nil)))))
+       (unless (eq head x)
+         (loop for k in (remove-if-not (lambda (k) (nth-value 1 (gethash k x)))
+                                       (%ordered-keys x))
+               for cell = head then (setf (cdr cell) (list (cons nil nil)))
+               do (setf (car (car cell)) (%to-ordered k memo)
+                        (cdr (car cell)) (%to-ordered (gethash k x) memo))))
+       head))
+    ((typep x 'yaml-sequence)
+     (with-node-memo (x memo :placeholder (same x))
+       (dotimes (i (length x) same)
+         (setf (aref x i) (%to-ordered (aref x i) memo)))))
     ((yaml-tagged-p x)
-     (unless (gethash x memo)
-       (setf (gethash x memo) x)
-       (setf (yaml-tagged-value x) (%to-ordered (yaml-tagged-value x) memo)))
-     x)
+     (with-node-memo (x memo :placeholder (same x))
+       (setf (yaml-tagged-value x) (%to-ordered (yaml-tagged-value x) memo))
+       same))
     (t x)))
 
 ;;; Mappings of either kind, for the passes that read them.  An alist is
@@ -79,7 +72,7 @@ are updated in place."
 (defun %alist-key-p (k &optional (nested t))
   (or (stringp k)
       (symbolp k)
-      (and (vectorp k) (not (stringp k)))
+      (typep k 'yaml-sequence)
       (yaml-tagged-p k)
       (and nested (consp k) (%alist-map-p k nil))))
 

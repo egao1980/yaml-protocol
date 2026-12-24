@@ -156,47 +156,34 @@ earlier registration of TAG. Returns the resolved tag."
   "X without tags (memoized by EQ, so shared nodes stay shared)."
   (cond
     ((yaml-tagged-p x)
-     (multiple-value-bind (r found) (gethash x memo)
-       (if found
-           r
-           (let ((v (yaml-tagged-value x)))
-             (setf (gethash x memo)
-                   (if (stringp v)
-                       (%resolve-scalar-raw v nil (yaml-tagged-style x))
-                       (%raw-value v memo)))))))
+     (with-node-memo (x memo)
+       (let ((v (yaml-tagged-value x)))
+         (if (stringp v)
+             (%resolve-scalar-raw v nil (yaml-tagged-style x))
+             (%raw-value v memo)))))
     ((consp x)
      ;; Ordered mode (#23): an alist; its first cell exists before its content.
-     (multiple-value-bind (r found) (gethash x memo)
-       (if found
-           r
-           (let ((head (list (cons nil nil))))
-             (setf (gethash x memo) head)
-             (loop for (k . v) in x
-                   for cell = head then (setf (cdr cell) (list (cons nil nil)))
-                   do (setf (car (car cell)) (stringify-key (%raw-value k memo))
-                            (cdr (car cell)) (%raw-value v memo)))
-             head))))
+     (with-node-memo (x memo :placeholder (head (list (cons nil nil))))
+       (loop for (k . v) in x
+             for cell = head then (setf (cdr cell) (list (cons nil nil)))
+             do (setf (car (car cell)) (stringify-key (%raw-value k memo))
+                      (cdr (car cell)) (%raw-value v memo)))
+       head))
     ((hash-table-p x)
-     (multiple-value-bind (r found) (gethash x memo)
-       (if found
-           r
-           (let ((copy (make-hash-table :test #'equal
-                                        :size (max 8 (hash-table-count x)))))
-             (setf (gethash x memo) copy)
-             (maphash (lambda (k v)
-                        (setf (gethash (stringify-key (%raw-value k memo)) copy)
-                              (%raw-value v memo)))
-                      x)
-             copy))))
-    ((and (vectorp x) (not (stringp x)))
-     (multiple-value-bind (r found) (gethash x memo)
-       (if found
-           r
-           (let ((copy (make-array (length x) :adjustable t :fill-pointer 0)))
-             (setf (gethash x memo) copy)
-             (loop for item across x
-                   do (vector-push-extend (%raw-value item memo) copy))
-             copy))))
+     (with-node-memo (x memo :placeholder
+                        (copy (make-hash-table :test #'equal
+                                               :size (max 8 (hash-table-count x)))))
+       (maphash (lambda (k v)
+                  (setf (gethash (stringify-key (%raw-value k memo)) copy)
+                        (%raw-value v memo)))
+                x)
+       copy))
+    ((typep x 'yaml-sequence)
+     (with-node-memo (x memo :placeholder
+                        (copy (make-array (length x) :adjustable t :fill-pointer 0)))
+       (loop for item across x
+             do (vector-push-extend (%raw-value item memo) copy))
+       copy))
     (t x)))
 
 (define-condition yaml-tag-error (yaml-parse-error)
@@ -279,15 +266,12 @@ Signalled from a HANDLER-BIND, so FN's frames and restarts are still there."
                x)))))))
     ((consp x)
      ;; Ordered mode (#23): an alist, updated in place.
-     (unless (gethash x memo)
-       (setf (gethash x memo) x)
-       (dolist (pair x)
+     (with-node-memo (x memo :placeholder (same x))
+       (dolist (pair x same)
          (setf (car pair) (%typed-value (car pair) registry memo)
-               (cdr pair) (%typed-value (cdr pair) registry memo))))
-     x)
+               (cdr pair) (%typed-value (cdr pair) registry memo)))))
     ((hash-table-p x)
-     (unless (gethash x memo)
-       (setf (gethash x memo) x)
+     (with-node-memo (x memo :placeholder (same x))
        (let ((changes '()))
          (maphash (lambda (k v)
                     (let ((k2 (%typed-value k registry memo))
@@ -297,14 +281,12 @@ Signalled from a HANDLER-BIND, so FN's frames and restarts are still there."
                   x)
          (loop for (k k2 v2) in changes
                do (unless (eq k k2) (remhash k x))
-                  (setf (gethash k2 x) v2))))
-     x)
-    ((and (vectorp x) (not (stringp x)))
-     (unless (gethash x memo)
-       (setf (gethash x memo) x)
-       (loop for i from 0 below (length x)
-             do (setf (aref x i) (%typed-value (aref x i) registry memo))))
-     x)
+                  (setf (gethash k2 x) v2)))
+       same))
+    ((typep x 'yaml-sequence)
+     (with-node-memo (x memo :placeholder (same x))
+       (dotimes (i (length x) same)
+         (setf (aref x i) (%typed-value (aref x i) registry memo)))))
     (t x)))
 
 (defun finish-tags (doc tagged-p registry)

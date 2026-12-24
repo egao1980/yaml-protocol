@@ -53,47 +53,44 @@ the syntax matters (no Core / YAML 1.1 resolution check)."
 
 (defun %container-p (value)
   (or (%map-p value)
-      (and (vectorp value) (not (stringp value)))
+      (typep value 'yaml-sequence)
       (consp value)
       (%tag-view-p value)))
 
 (defun %nonempty-container-p (value)
   (cond
     ((%map-p value) (plusp (%map-count value)))
-    ((and (vectorp value) (not (stringp value))) (plusp (length value)))
+    ((typep value 'yaml-sequence) (plusp (length value)))
     ((consp value) t)
     (t nil)))
 
-(defun %walk-count (value counts)
-  (unless (%container-p value)
-    (return-from %walk-count))
-  (let ((n (incf (gethash value counts 0))))
-    (when (= n 1)
-      (cond
-        ((%tag-view-p value)
-         (%walk-count (nth-value 1 (%tag-view value)) counts))
-        ((hash-table-p value)
-         (maphash (lambda (k v)
-                    (%walk-count k counts)
-                    (%walk-count v counts))
-                  value))
-        ((and (vectorp value) (not (stringp value)))
-         (loop for i from 0 below (length value)
-               do (%walk-count (aref value i) counts)))
-        ((%alist-map-p value)
-         ;; Emitted as a mapping: keys and values are the nodes, not the pairs.
+(defun map-node-children (fn value)
+  "FN on each node VALUE holds, as the emitter writes it: a tagged node's
+   content; mapping keys and values (hash-table or alist); sequence items,
+   a dotted tail being the last one."
+  (multiple-value-bind (tag content) (%tag-view value)
+    (when tag
+      (return-from map-node-children (funcall fn content))))
+  (typecase value
+    (hash-table
+     (maphash (lambda (k v) (funcall fn k) (funcall fn v)) value))
+    (yaml-sequence
+     (map nil fn value))
+    (cons
+     (if (%alist-map-p value)
          (dolist (pair value)
-           (%walk-count (car pair) counts)
-           (%walk-count (cdr pair) counts)))
-        ((consp value)
-         (let ((seen (make-hash-table :test #'eq)))
-           (loop for cell = value then (cdr cell)
-                 while (consp cell)
-                 until (gethash cell seen)
-                 do (setf (gethash cell seen) t)
-                    (%walk-count (car cell) counts)
-                 finally (when (and cell (not (consp cell)))
-                           (%walk-count cell counts)))))))))
+           (funcall fn (car pair))
+           (funcall fn (cdr pair)))
+         (do-list-items (item value)
+           (funcall fn item)))))
+  (values))
+
+(defun %walk-count (value counts)
+  "Count references to each container under VALUE (by EQ), walking each
+   one once."
+  (when (and (%container-p value)
+             (= 1 (incf (gethash value counts 0))))
+    (map-node-children (lambda (child) (%walk-count child counts)) value)))
 
 (defun %make-emit-ctx (root)
   (let ((counts (make-hash-table :test #'eq))
@@ -283,37 +280,21 @@ line.  Any other nested container goes below as `key:' + newline."
       (and (%anchor-id value) t)))
 
 (defun graph-cyclic-p (value &optional (visiting (make-hash-table :test #'eq)))
-  "T if VALUE's object graph has a back-edge (EQ visited set)."
-  (unless (%container-p value)
-    (return-from graph-cyclic-p nil))
-  (when (gethash value visiting)
-    (return-from graph-cyclic-p t))
-  (setf (gethash value visiting) t)
-  (prog1
-      (cond
-        ((%tag-view-p value)
-         (graph-cyclic-p (nth-value 1 (%tag-view value)) visiting))
-        ((hash-table-p value)
-         (loop for v being the hash-values of value
-               thereis (graph-cyclic-p v visiting)))
-        ((%alist-map-p value)
-         (loop for (k . v) in value
-               thereis (or (graph-cyclic-p k visiting) (graph-cyclic-p v visiting))))
-        ((and (vectorp value) (not (stringp value)))
-         (loop for i from 0 below (length value)
-               thereis (graph-cyclic-p (aref value i) visiting)))
-        ((consp value)
-         (let ((seen (make-hash-table :test #'eq)))
-           (loop for cell = value then (cdr cell)
-                 while (consp cell)
-                 thereis (or (gethash cell seen)
-                             (progn
-                               (setf (gethash cell seen) t)
-                               (graph-cyclic-p (car cell) visiting)))
-                 finally (return (and cell (not (consp cell))
-                                      (graph-cyclic-p cell visiting))))))
-        (t nil))
-    (remhash value visiting)))
+  "T if VALUE's object graph has a back-edge (EQ visited set), mapping keys
+   and circular lists included."
+  (cond
+    ((not (%container-p value)) nil)
+    ((gethash value visiting) t)
+    ((and (consp value) (%circular-list-p value)) t)
+    (t
+     (setf (gethash value visiting) t)
+     (prog1 (block walk
+              (map-node-children (lambda (child)
+                                   (when (graph-cyclic-p child visiting)
+                                     (return-from walk t)))
+                                 value)
+              nil)
+       (remhash value visiting)))))
 
 (defun %plain-blank-p (c)
   (or (char= c #\Space) (char= c #\Tab)))
@@ -474,7 +455,7 @@ and JSON both read, so :json output stays valid JSON."
                             (write-char #\Newline stream)
                             (%indent stream (+ indent 2))
                             (emit-block v stream (+ indent 2) :first t))))))))
-    ((and (vectorp value) (not (stringp value)))
+    ((typep value 'yaml-sequence)
      (%write-anchor value stream indent)
      (if (zerop (length value))
          (write-string "[]" stream)
@@ -486,23 +467,14 @@ and JSON both read, so :json output stays valid JSON."
                   (emit-block (aref value i) stream (+ indent 2) :first t))))
     ((consp value)
      (%write-anchor value stream indent)
-     (let ((seen (make-hash-table :test #'eq))
-           (i 0))
-       (loop for cell = value then (cdr cell)
-             while (consp cell)
-             until (gethash cell seen)
-             do (setf (gethash cell seen) t)
-                (unless (and first (zerop i))
-                  (write-char #\Newline stream)
-                  (%indent stream indent))
-                (write-string "- " stream)
-                (emit-block (car cell) stream (+ indent 2) :first t)
-                (incf i)
-             finally (when (and cell (not (consp cell)))
-                       (write-char #\Newline stream)
-                       (%indent stream indent)
-                       (write-string "- " stream)
-                       (emit-block cell stream (+ indent 2) :first t)))))
+     (let ((i 0))
+       (do-list-items (item value)
+         (unless (and first (zerop i))
+           (write-char #\Newline stream)
+           (%indent stream indent))
+         (write-string "- " stream)
+         (emit-block item stream (+ indent 2) :first t)
+         (incf i))))
     (t
      (error 'yaml-encode-error
             :message (format nil "cannot encode ~S as YAML" value)))))
@@ -550,7 +522,7 @@ content). Cycle → yaml-encode-error."
                 (write-char #\: stream)
                 (emit-json v stream visiting)))
      (write-char #\} stream))
-    ((and (vectorp value) (not (stringp value)))
+    ((typep value 'yaml-sequence)
      (write-char #\[ stream)
      (loop for i from 0 below (length value)
            do (unless (zerop i)
@@ -559,16 +531,12 @@ content). Cycle → yaml-encode-error."
      (write-char #\] stream))
     ((consp value)
      (write-char #\[ stream)
-     (let ((seen (make-hash-table :test #'eq))
-           (i 0))
-       (loop for cell = value then (cdr cell)
-             while (consp cell)
-             until (gethash cell seen)
-             do (setf (gethash cell seen) t)
-                (unless (zerop i)
-                  (write-char #\, stream))
-                (emit-json (car cell) stream visiting)
-                (incf i)))
+     (let ((i 0))
+       (do-list-items (item value)
+         (unless (zerop i)
+           (write-char #\, stream))
+         (emit-json item stream visiting)
+         (incf i)))
      (write-char #\] stream))
     (t
      (error 'yaml-encode-error

@@ -373,7 +373,7 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
        (unless (nth-value 1 (gethash k dest))
          (%note-new-key dest k)
          (setf (gethash k dest) (gethash k src)))))
-    ((and (vectorp src) (not (stringp src)))
+    ((typep src 'yaml-sequence)
      (loop for item across src
            do (merge-mapping dest item)))
     (t (error 'yaml-parse-error :message "<< merge value must be a mapping"))))

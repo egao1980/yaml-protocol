@@ -12,6 +12,7 @@
   :pathname "src"
   :components ((:file "package")
                (:file "conditions")
+               (:file "nodes")
                (:file "ordered")
                (:file "tags")
                (:file "events")
