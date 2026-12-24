@@ -422,8 +422,7 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
 (defun %resolve-str (s) (values s t))
 
 (defun %resolve-null (s)
-  (declare (ignore s))
-  (values :null t))
+  (values :null (or (zerop (length s)) (%spelled-p s +null-spellings+))))
 
 (defun %resolve-bool (s)
   (cond ((%spelled-p s +true-spellings+) (values t t))
@@ -431,11 +430,17 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
         (t (values nil nil))))
 
 (defun %resolve-int (s)
-  (let ((v (or (%core-integer s) (ignore-errors (parse-integer s)))))
+  (let ((v (%core-integer s)))
     (values v (and v t))))
 
 (defun %resolve-float (s)
-  (let ((v (%core-float s)))
+  "Core float, or a decimal integer read as a float (the float regex of
+   10.3.2 takes `1')."
+  (let ((v (or (%core-float s)
+               (let ((start (if (and (plusp (length s)) (find (char s 0) "+-")) 1 0)))
+                 (and (< start (length s))
+                      (%all-digits-p s start (length s))
+                      (%read-decimal-float s))))))
     (values v (and v t))))
 
 (defparameter +core-scalar-resolvers+
@@ -447,18 +452,41 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
         (cons (%core-tag "float") #'%resolve-float))
   "Core schema scalar tags and their resolvers.")
 
+(defun %collection-tag-p (tag)
+  (or (string= tag (%core-tag "seq")) (string= tag (%core-tag "map"))))
+
+(defun %collection-node (tag kind container node)
+  "NODE when TAG may stand on a collection of KIND (:seq / :map): none, `!',
+   a kept tag or the matching !!seq / !!map. Else YAML-TAG-ERROR (CONTINUE
+   keeps CONTAINER, USE-VALUE supplies the node)."
+  (if (or (null tag)
+          (string= tag "!")
+          (%kept-tag-p tag)
+          (string= tag (%core-tag (if (eq kind :seq) "seq" "map"))))
+      node
+      (%tag-failure tag nil container
+                    (format nil "tag ~A on a ~(~A~)" tag
+                            (if (eq kind :seq) "sequence" "mapping")))))
+
 (defun %resolve-scalar-raw (raw tag style)
-  "RAW under TAG: a Core scalar tag resolves through its table entry (text
-   that does not fit stays a string); no tag, or another core tag on a
-   scalar, takes the plain rule for a plain scalar."
+  "RAW under TAG: a Core scalar tag resolves through its table entry; text
+   that does not fit, or !!seq / !!map on a scalar, signals YAML-TAG-ERROR
+   (CONTINUE keeps the untagged value, USE-VALUE supplies one). No tag takes
+   the plain rule for a plain scalar."
   (let* ((raw (or raw ""))
-         (resolver (and tag (cdr (assoc tag +core-scalar-resolvers+ :test #'string=)))))
+         (resolver (and tag (cdr (assoc tag +core-scalar-resolvers+ :test #'string=))))
+         (untagged (if (eq style :plain) (resolve-plain raw) raw)))
     (cond
       (resolver
        (multiple-value-bind (value fits) (funcall resolver raw)
-         (if fits value raw)))
-      ((eq style :plain) (resolve-plain raw))
-      (t raw))))
+         (if fits
+             value
+             (%tag-failure tag nil raw
+                           (format nil "~S does not fit tag ~A" raw tag)))))
+      ((and tag (%collection-tag-p tag))
+       (%tag-failure tag nil untagged
+                     (format nil "collection tag ~A on scalar ~S" tag raw)))
+      (t untagged))))
 
 (defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*))
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
@@ -657,14 +685,18 @@ the first document (:null when there is none)."
 (defun live-seq-start (live anchor tag)
   (let ((items (make-array (live-composer-hint live)
                            :adjustable t :fill-pointer 0)))
-    (live-open live :seq items (live-tag-node live tag items) anchor)))
+    (live-open live :seq items
+               (%collection-node tag :seq items (live-tag-node live tag items))
+               anchor)))
 
 (defun live-seq-end (live)
   (live-close live :seq))
 
 (defun live-map-start (live anchor tag)
   (let ((ht (make-hash-table :test #'equal :size (live-composer-hint live))))
-    (live-open live :map ht (live-tag-node live tag ht) anchor)))
+    (live-open live :map ht
+               (%collection-node tag :map ht (live-tag-node live tag ht))
+               anchor)))
 
 (defun live-map-end (live)
   (live-close live :map))
