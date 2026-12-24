@@ -347,7 +347,8 @@
     (t key)))
 
 (defun merge-mapping (dest src)
-  "YAML merge key <<. Existing keys win."
+  "YAML merge key <<. Existing keys win; in a sequence of mappings an
+   earlier one wins over a later one (yaml.org/type/merge.html)."
   (cond
     ((hash-table-p src)
      (dolist (k (%ordered-keys src))
@@ -355,8 +356,8 @@
          (%note-new-key dest k)
          (setf (gethash k dest) (gethash k src)))))
     ((and (vectorp src) (not (stringp src)))
-     (loop for i from (1- (length src)) downto 0
-           do (merge-mapping dest (aref src i))))
+     (loop for item across src
+           do (merge-mapping dest item)))
     (t (error 'yaml-parse-error :message "<< merge value must be a mapping"))))
 
 (defvar +merge-key+ (make-symbol "<<")
@@ -583,7 +584,11 @@ the first document (:null when there is none)."
   (kind :seq :type keyword)
   container
   (want-key t)
-  pending-key)
+  pending-key
+  ;; A collection that is the value of a `<<' key: merged into MERGE-INTO
+  ;; when it closes (it is still empty when it opens).
+  merge-into
+  node)
 
 (defstruct (live-composer (:constructor %make-live-composer))
   (stack nil)
@@ -666,32 +671,46 @@ the first document (:null when there is none)."
              :message (format nil "unknown alias *~A" name)))
     (live-place live val)))
 
+(defun live-open (live kind container node anchor)
+  "Bind and place NODE (CONTAINER, possibly tagged), then push its frame.
+   The value of a pending `<<' key is merged when it closes, not placed."
+  (live-bind live node anchor)
+  (let ((parent (car (live-composer-stack live)))
+        (frame (%lframe kind container)))
+    (if (and parent
+             (eq (lframe-kind parent) :map)
+             (not (lframe-want-key parent))
+             (eq (lframe-pending-key parent) +merge-key+))
+        (setf (lframe-merge-into frame) (lframe-container parent)
+              (lframe-node frame) node
+              (lframe-want-key parent) t
+              (lframe-pending-key parent) nil)
+        (live-place live node))
+    (push frame (live-composer-stack live))))
+
+(defun live-close (live kind)
+  (let ((frame (car (live-composer-stack live))))
+    (unless (and frame (eq (lframe-kind frame) kind))
+      (error 'yaml-parse-error
+             :message (if (eq kind :seq) "unexpected -SEQ" "unexpected -MAP")))
+    (pop (live-composer-stack live))
+    (when (lframe-merge-into frame)
+      (merge-mapping (lframe-merge-into frame) (lframe-node frame)))))
+
 (defun live-seq-start (live anchor tag)
-  (let* ((items (make-array (live-composer-hint live)
-                            :adjustable t :fill-pointer 0))
-         (node (live-tag-node live tag items)))
-    (live-bind live node anchor)
-    (live-place live node)
-    (push (%lframe :seq items) (live-composer-stack live))))
+  (let ((items (make-array (live-composer-hint live)
+                           :adjustable t :fill-pointer 0)))
+    (live-open live :seq items (live-tag-node live tag items) anchor)))
 
 (defun live-seq-end (live)
-  (let ((frame (car (live-composer-stack live))))
-    (unless (and frame (eq (lframe-kind frame) :seq))
-      (error 'yaml-parse-error :message "unexpected -SEQ"))
-    (pop (live-composer-stack live))))
+  (live-close live :seq))
 
 (defun live-map-start (live anchor tag)
-  (let* ((ht (make-hash-table :test #'equal :size (live-composer-hint live)))
-         (node (live-tag-node live tag ht)))
-    (live-bind live node anchor)
-    (live-place live node)
-    (push (%lframe :map ht) (live-composer-stack live))))
+  (let ((ht (make-hash-table :test #'equal :size (live-composer-hint live))))
+    (live-open live :map ht (live-tag-node live tag ht) anchor)))
 
 (defun live-map-end (live)
-  (let ((frame (car (live-composer-stack live))))
-    (unless (and frame (eq (lframe-kind frame) :map))
-      (error 'yaml-parse-error :message "unexpected -MAP"))
-    (pop (live-composer-stack live))))
+  (live-close live :map))
 
 (defun live-emit (live kind anchor tag style value)
   (declare (optimize (speed 3) (safety 1)))

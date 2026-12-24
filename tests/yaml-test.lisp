@@ -189,6 +189,46 @@
       (ok (= 2 (gethash "b" item)))
       (ok (= 3 (gethash "c" item))))))
 
+;;; yaml-protocol#37: merge keys with inline values, and sequence order.
+(defun %merged (text key &key ordered)
+  "The mapping under KEY as a sorted alist, through DECODE and through
+   COMPOSE-EVENTS; both must agree."
+  (flet ((entries (m)
+           (sort (if (hash-table-p m)
+                     (loop for k being the hash-keys of m using (hash-value v)
+                           collect (cons k v))
+                     (copy-list m))
+                 #'string< :key #'car))
+         (child (doc)
+           (if (hash-table-p doc)
+               (gethash key doc)
+               (cdr (assoc key doc :test #'equal)))))
+    (let ((a (entries (child (decode text :ordered ordered))))
+          (b (entries (child (compose-events (parse-events text)
+                                             :ordered ordered)))))
+      (values a b))))
+
+(deftest merge-key-inline-and-sequence-order
+  (dolist (ordered '(nil t))
+    (dolist (case
+                (list
+                 (list (format nil "c:~%  <<: {x: 1}~%  q: 3~%")
+                       '(("q" . 3) ("x" . 1)))
+                 (list (format nil "a: &a {x: 1}~%b: &b {x: 2}~%c:~%  <<: [*a, *b]~%")
+                       '(("x" . 1)))
+                 (list (format nil "c:~%  <<: [{x: 1, y: 1}, {x: 2, z: 2}]~%")
+                       '(("x" . 1) ("y" . 1) ("z" . 2)))
+                 (list (format nil "c:~%  <<:~%    x: 1~%    y: 1~%  x: 9~%")
+                       '(("x" . 9) ("y" . 1)))
+                 (list (format nil "c:~%  x: 9~%  <<: {x: 1, y: 1}~%")
+                       '(("x" . 9) ("y" . 1)))
+                 (list (format nil "c: {<<: [{x: 1}, {x: 2}], w: 0}~%")
+                       '(("w" . 0) ("x" . 1)))))
+      (destructuring-bind (text want) case
+        (multiple-value-bind (a b) (%merged text "c" :ordered ordered)
+          (ok (equal want a) (format nil "decode ~S ordered ~A" text ordered))
+          (ok (equal want b) (format nil "compose ~S ordered ~A" text ordered)))))))
+
 (defclass %yaml-person ()
   ((name :initarg :name :reader %person-name)
    (age :initarg :age :reader %person-age)))
