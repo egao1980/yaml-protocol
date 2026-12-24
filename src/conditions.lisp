@@ -35,8 +35,6 @@ DECODE-ALL offer SERDES-PROTOCOL:CLOSE-DOCUMENT with it when a document
 began before the cut. Unknown aliases, duplicate keys, tag errors and
 limits are other classes and never close."))
 (define-condition yaml-encode-error (yaml-error json-protocol:json-encode-error) ())
-(define-condition yaml-unsupported-feature (yaml-error) ())
-
 (define-condition yaml-object-key-error (yaml-parse-error)
   ((key :initarg :key :reader yaml-object-key-error-key)
    (object-class :initarg :object-class :reader yaml-object-key-error-class))
@@ -125,3 +123,7 @@ or NIL for no limit (deep input then exhausts the control stack).")
 (defun yaml-error-message (condition)
   "Synonym for json-error-message (shared slot)."
   (json-protocol:json-error-message condition))
+
+(defun yaml-error-cause (condition)
+  "Synonym for json-error-cause (shared slot): the underlying condition or NIL."
+  (json-protocol:json-error-cause condition))

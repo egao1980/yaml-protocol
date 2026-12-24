@@ -178,7 +178,7 @@ There is no recursive class map. Want a tree of CLOS objects → pass a function
 (yaml-protocol:decode "!Ref b")  ; => #S(REF :NAME "b")
 ```
 
-Handlers live in a `yaml-tag-registry`: `*yaml-tags*` by default, or `:tags` per call (`make-yaml-tag-registry`). A decode handler gets its content with nested handlers already applied. A handler that signals is a `yaml-tag-error` with `use-value` and `continue` (keep the `yaml-tagged`). `unregister-yaml-tag`, `find-yaml-tag`.
+Handlers live in a `yaml-tag-registry`: `*yaml-tags*` by default, or `:tags` per call (`make-yaml-tag-registry`). A decode handler gets its content with nested handlers already applied. A handler that signals is a `yaml-tag-error` with `use-value` and `continue` (keep the `yaml-tagged`); `yaml-tag-error-cause` is the handler's error. Arguments to `register-yaml-tag` that do not go together signal `yaml-tag-registration-error` (no `yaml-error`). `unregister-yaml-tag`, `find-yaml-tag`.
 
 0.5.0 (#19), as PyYAML / libyaml do:
 

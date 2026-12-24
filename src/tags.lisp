@@ -107,7 +107,7 @@ themselves: MAKE (tag) → object, then FILL (object content tag).
 ENCODE: object of TYPE → content (second value: tag). Replaces an
 earlier registration of TAG. Returns the resolved tag."
   (check-type registry yaml-tag-registry)
-  (flet ((bad (why) (error 'yaml-error :message (format nil "tag ~A: ~A" tag why))))
+  (flet ((bad (why) (error 'yaml-tag-registration-error :tag tag :reason why)))
     (when (and encode (null type)) (bad ":encode needs :type"))
     (when (and decode make) (bad "give :decode or :make, not both"))
     (when (and fill (null make)) (bad ":fill needs :make")))
@@ -193,46 +193,60 @@ earlier registration of TAG. Returns the resolved tag."
     (t x)))
 
 (define-condition yaml-tag-error (yaml-parse-error)
-  ((tag :initarg :tag :reader yaml-tag-error-tag)
-   (cause :initarg :cause :initform nil :reader yaml-tag-error-cause))
+  ((tag :initarg :tag :reader yaml-tag-error-tag))
+  (:documentation "A tag that cannot be applied: a decode handler that failed
+   (its error is the inherited CAUSE), text that does not fit a Core tag, a
+   node that refers to itself under a one-step handler.")
   (:report (lambda (c s)
              (format s "YAML tag error: ~A"
                      (or (json-protocol:json-error-message c)
-                         (format nil "tag ~A: decode handler failed~@[: ~A~]"
-                                 (yaml-tag-error-tag c) (yaml-tag-error-cause c))))
+                         (format nil "tag ~A" (yaml-tag-error-tag c))))
              (when (yaml-parse-error-line c)
                (format s " (line ~D, column ~D)"
                        (yaml-parse-error-line c) (yaml-parse-error-column c))))))
 
+(defun yaml-tag-error-cause (condition)
+  "The error a decode handler signalled, or NIL: JSON-ERROR-CAUSE."
+  (json-protocol:json-error-cause condition))
+
+(define-condition yaml-tag-registration-error (error)
+  ((tag :initarg :tag :reader yaml-tag-registration-error-tag)
+   (reason :initarg :reason :reader yaml-tag-registration-error-reason))
+  (:documentation "REGISTER-YAML-TAG called with arguments that do not go
+   together. A caller mistake, so no YAML-ERROR.")
+  (:report (lambda (c s)
+             (format s "register-yaml-tag ~A: ~A"
+                     (yaml-tag-registration-error-tag c)
+                     (yaml-tag-registration-error-reason c)))))
+
+(defmacro with-tag-restarts ((keep) &body body)
+  "BODY with USE-VALUE (return its object) and CONTINUE (return KEEP): the
+   restarts of a YAML-TAG-ERROR."
+  `(restart-case (progn ,@body)
+     (use-value (object)
+       :report "Use another object for this node."
+       object)
+     (continue ()
+       :report "Keep the node as it is."
+       ,keep)))
+
 (defun %tag-failure (tag cause keep &optional message)
   "Signal YAML-TAG-ERROR for TAG; USE-VALUE returns its object, CONTINUE KEEP."
-  (restart-case
-      (error 'yaml-tag-error
-             :tag tag :cause cause
-             :message (or message (format nil "tag ~A: ~A" tag cause)))
-    (use-value (object)
-      :report "Use another object for this node."
-      object)
-    (continue ()
-      :report "Keep the node as it is."
-      keep)))
+  (with-tag-restarts (keep)
+    (error 'yaml-tag-error
+           :tag tag :cause cause
+           :message (or message (format nil "tag ~A: ~A" tag cause)))))
 
 (defun %call-handler (fn keep tag &rest args)
   "FN on ARGS; a failure is a YAML-TAG-ERROR (CONTINUE returns KEEP).
 Signalled from a HANDLER-BIND, so FN's frames and restarts are still there."
-  (restart-case
-      (handler-bind ((error (lambda (e)
-                              (unless (typep e 'yaml-tag-error)
-                                (error 'yaml-tag-error
-                                       :tag tag :cause e
-                                       :message (format nil "tag ~A: ~A" tag e))))))
-        (apply fn args))
-    (use-value (object)
-      :report "Use another object for this node."
-      object)
-    (continue ()
-      :report "Keep the node as it is."
-      keep)))
+  (with-tag-restarts (keep)
+    (handler-bind ((error (lambda (e)
+                            (unless (typep e 'yaml-tag-error)
+                              (error 'yaml-tag-error
+                                     :tag tag :cause e
+                                     :message (format nil "tag ~A: ~A" tag e))))))
+      (apply fn args))))
 
 (defvar +in-progress+ (make-symbol "IN-PROGRESS")
   "Memo mark: a one-step node whose content is being built.")

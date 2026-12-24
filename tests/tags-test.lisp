@@ -197,7 +197,8 @@
                                                :decode (lambda (c tag) (declare (ignore tag)) (length c)))))
     (ok (find-yaml-tag "tag:yaml.org,2002:binary" :registry r))
     (ok (eql 4 (decode "!!binary aGk=" :tags r)))
-    (ok (signals (register-yaml-tag "!X" :registry r :encode #'identity) 'yaml-error)
+    (ok (signals (register-yaml-tag "!X" :registry r :encode #'identity)
+                 'yaml-tag-registration-error)
         ":encode needs :type")))
 
 ;;; #19: original scalar style, `? ' keys, self-referencing nodes.
@@ -320,8 +321,41 @@
                          (decode "!Node {a: 1}" :tags r)))
         "a failed :make continues with the wrapper"))
   (let ((r (make-yaml-tag-registry)))
-    (ok (signals (register-yaml-tag "!X" :registry r :decode #'identity :make #'identity) 'yaml-error))
-    (ok (signals (register-yaml-tag "!X" :registry r :fill #'identity) 'yaml-error))))
+    (ok (signals (register-yaml-tag "!X" :registry r :decode #'identity :make #'identity)
+                 'yaml-tag-registration-error))
+    (ok (signals (register-yaml-tag "!X" :registry r :fill #'identity)
+                 'yaml-tag-registration-error))))
+
+(deftest tag-error-conditions
+  "yaml-protocol#54: one cause slot, the message in the report, set-up
+   mistakes outside YAML-ERROR."
+  (let ((text (handler-case (decode +recursive-node+ :tags (%node-registry))
+                (yaml-tag-error (e) (princ-to-string e)))))
+    (ok (search "refers to itself" text) text)
+    (ok (not (search "decode handler failed" text))))
+  (let ((r (make-yaml-tag-registry)))
+    (register-yaml-tag "!Int" :registry r
+                              :decode (lambda (content tag)
+                                        (declare (ignore tag))
+                                        (parse-integer content)))
+    (let ((e (handler-case (decode "!Int seven" :tags r)
+               (yaml-tag-error (e) e))))
+      (ok (typep (yaml-tag-error-cause e) 'parse-error))
+      (ok (eq (yaml-tag-error-cause e) (json-protocol:json-error-cause e)))
+      (ok (eq (yaml-error-cause e) (json-protocol:json-error-cause e)))
+      #+sbcl
+      (ok (= 1 (count "CAUSE" (sb-mop:class-slots (class-of e))
+                      :key (lambda (s) (symbol-name (sb-mop:slot-definition-name s)))
+                      :test #'string=))
+          "one cause slot")))
+  (let ((r (make-yaml-tag-registry)))
+    (ok (not (typep (handler-case (register-yaml-tag "!X" :registry r :fill #'identity)
+                      (error (e) e))
+                    'yaml-error))
+        "a registration mistake is no yaml-error")
+    (ok (search ":fill needs :make"
+                (handler-case (register-yaml-tag "!X" :registry r :fill #'identity)
+                  (yaml-tag-registration-error (e) (princ-to-string e)))))))
 
 (deftest tags-read-pyyaml-complex-key
   "PyYAML's dump of {(1, 2): 'here'}: an indentless sequence under `? '."
