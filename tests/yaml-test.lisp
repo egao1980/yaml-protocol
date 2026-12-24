@@ -976,3 +976,17 @@ same single."
     (ok (= 1 (gethash "a" (gethash "c" (decode (format nil "b: &m {a: 0}~%c:~%  <<: *m~%  a: 1~%")
                                                :duplicate-keys :error))))
         "a key repeated through << does not signal")))
+
+;;; yaml-protocol#58: a lone CR ends a line, as LF and CRLF do.
+(deftest lone-cr-line-breaks
+  (flet ((cr (fmt &rest args)
+           (substitute #\Return #\Newline (apply #'format nil fmt args))))
+    (let ((h (decode (cr "a: 1~%b: 2~%"))))
+      (ok (= 1 (gethash "a" h)))
+      (ok (= 2 (gethash "b" h))))
+    (ok (equalp #("x" "y") (decode (cr "- x~%- y"))))
+    (let ((h (decode (cr "a: |~%  l1~%  l2~%b: \"q~%  r\"~%"))))
+      (ok (equal (format nil "l1~%l2~%") (gethash "a" h)))
+      (ok (equal "q r" (gethash "b" h))))
+    (ok (eql 3 (yaml-parse-error-line (%parse-error-of (cr "a: 1~%b: [~%"))))
+        "error lines count lone CRs")))

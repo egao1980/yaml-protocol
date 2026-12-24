@@ -126,14 +126,15 @@
       (schar (ys-text ys) i))))
 
 (defun ys-next (ys)
-  "libyaml SKIP: advance index; column++ unless the char is LF (column = 0)."
+  "libyaml SKIP: advance index; column++ unless the char is a line break
+   (LF or CR, so a lone CR ends a line too; yaml-protocol#58): column = 0."
   (declare (type ys ys) (optimize (speed 3) (safety 1)))
   (let ((pos (ys-pos ys)))
     (declare (type fixnum pos))
     (when (< pos (ys-len ys))
       (let ((c (schar (ys-text ys) pos)))
         (setf (ys-pos ys) (the fixnum (1+ pos)))
-        (if (char= c #\Newline)
+        (if (or (char= c #\Newline) (char= c #\Return))
             (setf (ys-col ys) 0)
             (incf (ys-col ys)))
         c))))
