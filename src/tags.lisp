@@ -220,9 +220,21 @@ earlier registration of TAG. Returns the resolved tag."
       keep)))
 
 (defun %call-handler (fn keep tag &rest args)
-  "FN on ARGS; a failure is a YAML-TAG-ERROR (CONTINUE returns KEEP)."
-  (handler-case (apply fn args)
-    (error (e) (%tag-failure tag e keep))))
+  "FN on ARGS; a failure is a YAML-TAG-ERROR (CONTINUE returns KEEP).
+Signalled from a HANDLER-BIND, so FN's frames and restarts are still there."
+  (restart-case
+      (handler-bind ((error (lambda (e)
+                              (unless (typep e 'yaml-tag-error)
+                                (error 'yaml-tag-error
+                                       :tag tag :cause e
+                                       :message (format nil "tag ~A: ~A" tag e))))))
+        (apply fn args))
+    (use-value (object)
+      :report "Use another object for this node."
+      object)
+    (continue ()
+      :report "Keep the node as it is."
+      keep)))
 
 (defvar +in-progress+ (make-symbol "IN-PROGRESS")
   "Memo mark: a one-step node whose content is being built.")

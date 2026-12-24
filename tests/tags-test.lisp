@@ -115,6 +115,37 @@
                          (decode "!Int seven" :tags r)))
         "continue keeps the wrapper")))
 
+(deftest errors-keep-type-and-restarts
+  ;; #36: translation runs in HANDLER-BIND; programming errors pass as they are.
+  (let ((r (make-yaml-tag-registry)))
+    (register-yaml-tag "!Pt" :registry r :type 'ref
+                             :encode (lambda (object)
+                                       (declare (ignore object))
+                                       (restart-case (error 'type-error :datum 1 :expected-type 'string)
+                                         (use-text () "x"))))
+    (ok (signals (encode (make-ref) :tags r) 'type-error)
+        "a type-error in an encode handler stays a type-error")
+    (ok (search "x" (handler-bind ((type-error (lambda (e)
+                                                 (declare (ignore e))
+                                                 (invoke-restart 'use-text))))
+                      (encode (make-ref) :tags r)))
+        "a restart below the emitter is still there"))
+  (let ((r (make-yaml-tag-registry)))
+    (register-yaml-tag "!Int" :registry r
+                              :decode (lambda (content tag)
+                                        (declare (ignore tag))
+                                        (restart-case (parse-integer content)
+                                          (use-zero () 0))))
+    (ok (eql 0 (handler-bind ((yaml-tag-error (lambda (e)
+                                                (ok (typep (yaml-tag-error-cause e) 'parse-error))
+                                                (invoke-restart 'use-zero))))
+                 (decode "!Int seven" :tags r)))
+        "the decode handler's own restart is still there"))
+  (ok (signals (decode-octets (make-array 2 :element-type '(unsigned-byte 8)
+                                            :initial-contents '(#xc3 #x28)))
+               'yaml-parse-error)
+      "invalid text is still a yaml-parse-error"))
+
 (deftest tags-decode-all
   (multiple-value-bind (typed raw) (decode-all (format nil "!A x~%---~%b: 1"))
     (ok (yaml-tagged-p (aref typed 0)))

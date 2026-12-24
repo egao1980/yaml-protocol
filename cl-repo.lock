@@ -13,18 +13,18 @@
  (:system "cl-ppcre" :version "2.1.2" :index-digest
   "sha256:e42e6351e1bae1fd27c83ec90c69d38b89d1b5e8966bbc2926a7930d8ba4d35c"
   :registry "https://ghcr.io")
- (:system "closer-mop" :version "1.0.0" :index-digest
-  "sha256:b6c3b880298b24b64f0e2dff8cec3edf8b6a6a036517c6dc20caf6536ee3d118"
+ (:system "closer-mop" :version "1.0.0.1" :index-digest
+  "sha256:1f7d4d834dfcfb8dd31ab6a40c558fd18769afe1028e00a26562f7a56cedc7a4"
   :registry "https://ghcr.io" :source-digest
-  "sha256:b47eedf968f1295aeaf068d27a4f0cfc1afd1ac88a07c3d7cd76595b47d54d52")
+  "sha256:643c8f7f514eafebcb18c5ba79ebcd5dbfbe94bc935cd58fba2e1752213de934")
  (:system "com.inuoe.jzon" :version "1.1.4.4" :index-digest
   "sha256:2a68f6b4d3083cfaed1d36d2d1be6c10ecf6bb683bbe665ebc6edd4301c224b7"
   :registry "https://ghcr.io" :source-digest
   "sha256:d4f65df2b0578468bdb419d53ba2b11580aa1ce19010da12fbfec9f4d86c47de")
- (:system "concurrency-protocol" :version "0.1.0" :index-digest
-  "sha256:fab5ffba7e8f804a3a2cd859c8bbb7be603c86dec0540cfa7392d67bedd326dc"
+ (:system "concurrency-protocol" :version "0.2.0" :index-digest
+  "sha256:97eb1515baad40e0a985783f08dc602bd6d22c1f4bdbc4c35e19ab983060c522"
   :registry "https://ghcr.io" :source-digest
-  "sha256:e09d8305d2d9fe3de4aff25ce45545aeb82a49dc4efca9b09c9f52796e456a68")
+  "sha256:9a0f84fe028dc6927e8a9c94cb42736a1bb8e692eb705e73d6d4db80d5059771")
  (:system "dissect" :version "1.0.0" :index-digest
   "sha256:64c43441ed71b129ec7972e9f62279bfdb0c781a1c95441e781be98732ad9c6b"
   :registry "https://ghcr.io")
@@ -32,41 +32,47 @@
   "sha256:0523117faf38ab3937c0232840b5b45cdffb2b8f8a9858fc4492052ab681fd52"
   :registry "https://ghcr.io" :source-digest
   "sha256:90bfc807590ab68c3f6eb05b589d95908f0c1200f17fa8daaf122122ec2aa67c")
- (:system "encoding-protocol" :version "0.12.3" :index-digest
-  "sha256:5f6d53d241530420823e1e2f5348a2ee28cc34f852260e58874d926bf86792ab"
+ (:system "encoding-protocol" :version "0.17.7" :index-digest
+  "sha256:addbb3aa3f13ae4e03eb0cbac48367edc9b8e28be3e591816fc585a8f1bad6e1"
   :registry "https://ghcr.io" :source-digest
-  "sha256:94fdafb1b578e5204ed8f559b987239e67b2e39b5b2e9017413fe1251de8819c")
+  "sha256:78e00b5be384efdc250192cff431d2b045ac29e57ddac1a08e101791f67217c5")
  (:system "flexi-streams" :version "1.0.20.1" :index-digest
   "sha256:7380491964b2e12d6be71bb784c837e948665873b923bd7f6a176fb9905d0054"
   :registry "https://ghcr.io" :source-digest
   "sha256:36ba19bffed288144b6cc65a2e62e52ba7d7093a7fac4fe7a0e6d3eca83b5891")
- (:system "float-features" :version "1.1.0" :index-digest
-  "sha256:14c9694333c875adb1198a46c400f6f8f9a98ee3c7eed0bae3cdf4f7cf928ffb"
+ (:system "float-features" :version "1.1.0.1" :index-digest
+  "sha256:bba0dbaac4f3c13eb897202c0c7ccc9dc3284949a4f2842fd2ee37692bc87b85"
   :registry "https://ghcr.io" :source-digest
-  "sha256:19f2dd891773a90c39348a6e678950210ff42148ec58ca0f823ec2b60334f83c")
- (:system "json-backend-jzon" :version "0.3.5" :index-digest
-  "sha256:203fcfa0060eb124a0ac7b4b46327f20a500f6dffe09b1173130ce8a8dee4718"
+  "sha256:3b0d43239aee9ee43753891091bfa94790d77f0b17b5e954402fad841aa2092d")
+ (:system "global-vars" :version "1.0.0" :index-digest
+  "sha256:2ee2b7ba9d2cc298cb8d4556822c7aded9437e3ce080e1162f9da5c3a5ac0fd7"
+  :registry "https://ghcr.io")
+ (:system "json-backend-jzon" :version "0.9.1" :index-digest
+  "sha256:33d8bd91a4b841253dfb00af385561415dee5de50a0c30b989846064d8cb9dfb"
   :registry "https://ghcr.io" :source-digest
-  "sha256:c3b5dac5e24c14f3085b90c1d14829341134b25a47951e34fe548d85ed3fd953")
- (:system "json-protocol" :version "0.3.3" :index-digest
-  "sha256:b49b1846f74808eba7b925ba35dfa9d303d5c3bc9aac9dac7e4f0dd6bda02551"
+  "sha256:691c10497073bbacf703a4b8a56dfa3294358c1a442ded9003da10dc63f4b463")
+ (:system "json-protocol" :version "0.9.0" :index-digest
+  "sha256:4b09a446657657a7bf8cbf2da6dd661904283a136a49a49b1a7218db1fd4963d"
   :registry "https://ghcr.io" :source-digest
-  "sha256:40c0b3cd2f599d25b4ac51516a1cb60314c79a676d1b67d2111f156ccc13239e")
+  "sha256:ab1205b44ff2e004116ba48e12008bfd148256775b4aeb5202c30c3304c4fe9b")
  (:system "rove" :version "0.13.3" :index-digest
   "sha256:0091f1a087230a6e0b7f916c4a6305b4d601ed5ac44029f2b92a3eaed7a5b51e"
   :registry "https://ghcr.io")
- (:system "serdes-protocol" :version "0.4.2" :index-digest
-  "sha256:8901327e88e59783366ba19675220104d792f5e05f81e70e24dfc41e4e05e53e"
+ (:system "serdes-protocol" :version "0.5.0" :index-digest
+  "sha256:2f1bad05cb1ddf3060ab7442a77bfa4860fad04050e29ba3a6cd625765600d94"
   :registry "https://ghcr.io" :source-digest
-  "sha256:a74f258d41cb7fa8fefd97e37eae640879cd1081fa95ed93a8d97d55e5545438")
- (:system "trivial-features" :version "1.0.1" :index-digest
-  "sha256:15c8878cf6a4bc3ec0caee8cd71928e27d2142c53850034c8195a0006e08f920"
+  "sha256:aa2bea8851313ee4c8ea8c624e6f3d5dc2c8dc710230bab3275cf1f5727003dd")
+ (:system "trivial-features" :version "1.0.2" :index-digest
+  "sha256:433c8dcbd97c2124d8892a31add7e5bcffdc0bfa5ede0790585903133beaafe8"
   :registry "https://ghcr.io" :source-digest
-  "sha256:3b675e71d7ca3e3949f8433e20590a7f411772625e64462ebc9ef42e9b1b86c8")
- (:system "trivial-gray-streams" :version "2.1" :index-digest
-  "sha256:3e24b9712a66f2325b95c553d2da0e975a3646751bb061076e1b3248e22a3534"
+  "sha256:aa16f52d6ba1d1ab0fed8895b686fa927c3ad15baabee1f28b80c00609ddd772")
+ (:system "trivial-garbage" :version "0.21.2" :index-digest
+  "sha256:2102aeefb7576aa2c30db2cacc83509cde10782ca7ff7aafad214d3d4b8b487a"
+  :registry "https://ghcr.io")
+ (:system "trivial-gray-streams" :version "2.1.0.1" :index-digest
+  "sha256:1f7be86321371fe6541d1e721e6785104b78e6648c48bbd385bba21b6e4dbb99"
   :registry "https://ghcr.io" :source-digest
-  "sha256:a192ab16eb16bd7177563c78e649c72276f7c029a78a7af36020d364989bd557")
+  "sha256:7a3cb513a19ae82dbceae6324c662a1189ad4d0d1ff2856121e4a4760cd916a4")
  (:system "trivial-indent" :version "1.0.0" :index-digest
   "sha256:a63f3d912658577fd0acf20e84709766f06e6a70922761a02d0200b65d3d1878"
   :registry "https://ghcr.io" :source-digest
@@ -74,4 +80,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("yaml-protocol.asd"
-   "sha256:bda01755d31e1098cf841c886ada6b3ddd6513e5905c31e6e9138b2b4b1c7648")))
+   "sha256:b4f3c91550140a9604c88ef9659ebce4f2d5f31283e035c61ac13252b882faa6")))
