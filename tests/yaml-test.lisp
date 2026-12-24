@@ -100,6 +100,29 @@
   (ok (equal "~/bin" (decode (encode "~/bin"))))
   (ok (equal "~" (decode (encode "~")))))
 
+;;; yaml-protocol#45: each Core schema spelling resolves alike plain and tagged.
+(deftest core-spellings-plain-and-tagged
+  (flet ((same (tag spellings test)
+           (dolist (s spellings)
+             (let ((plain (decode s))
+                   (tagged (decode (format nil "!!~A ~A" tag s))))
+               (ok (funcall test plain) (format nil "plain ~A" s))
+               (ok (equalp plain tagged) (format nil "!!~A ~A" tag s))))))
+    (same "null" '("~" "null" "Null" "NULL") (lambda (v) (eq v :null)))
+    (same "bool" '("true" "True" "TRUE") (lambda (v) (eq v t)))
+    (same "bool" '("false" "False" "FALSE") #'null)
+    (same "float" '(".inf" ".Inf" ".INF" "+.inf" "+.Inf" "+.INF")
+          (lambda (v) (and (floatp v) (float-features:float-infinity-p v) (plusp v))))
+    (same "float" '("-.inf" "-.Inf" "-.INF")
+          (lambda (v) (and (floatp v) (float-features:float-infinity-p v) (minusp v))))
+    (same "int" '("0" "12" "-3" "0o17" "0x1F") #'integerp)
+    (same "float" '("1.5" "-2e3" ".5") #'floatp))
+  (dolist (s '(".nan" ".NaN" ".NAN"))
+    (ok (float-features:float-nan-p (decode s)))
+    (ok (float-features:float-nan-p (decode (format nil "!!float ~A" s)))))
+  (ok (equal "yes" (decode "!!str yes")))
+  (ok (equal "12" (decode "! 12"))))
+
 (deftest yaml-quoted
   (ok (string= "a:b" (decode "\"a:b\"")))
   (ok (string= "it's" (decode "'it''s'")))

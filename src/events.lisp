@@ -174,54 +174,53 @@
               (and (realp v) (float v 1.0d0)))
           (error () nil)))))
 
+;;; YAML 1.2.2 Core schema (10.3.2) spellings, one list each.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter +null-spellings+ '("~" "null" "Null" "NULL"))
+  (defparameter +true-spellings+ '("true" "True" "TRUE"))
+  (defparameter +false-spellings+ '("false" "False" "FALSE"))
+  (defparameter +inf-spellings+ '(".inf" ".Inf" ".INF" "+.inf" "+.Inf" "+.INF"))
+  (defparameter +negative-inf-spellings+ '("-.inf" "-.Inf" "-.INF"))
+  (defparameter +nan-spellings+ '(".nan" ".NaN" ".NAN")))
+(defmacro %spelled-p (s spellings)
+  "S is one of the strings in the list named SPELLINGS, expanded inline at
+   compile time (a length test and a STRING= per spelling)."
+  (let ((v (gensym "S")) (n (gensym "N")))
+    `(let* ((,v ,s) (,n (length ,v)))
+       (declare (type fixnum ,n))
+       (or ,@(mapcar (lambda (x) `(and (= ,n ,(length x)) (string= ,v ,x)))
+                     (symbol-value spellings))))))
+
 (defun %core-float (s)
   (declare (type string s) (optimize (speed 3) (safety 1)))
-  (let ((n (length s)))
-    (declare (type fixnum n))
-    (when (zerop n)
-      (return-from %core-float nil))
-    (flet ((inf-p (x)
-             (or (string= x ".inf") (string= x ".Inf") (string= x ".INF")
-                 (string= x "+.inf") (string= x "+.Inf") (string= x "+.INF")))
-           (ninf-p (x)
-             (or (string= x "-.inf") (string= x "-.Inf") (string= x "-.INF")))
-           (nan-p (x)
-             (or (string= x ".nan") (string= x ".NaN") (string= x ".NAN"))))
-      (cond
-        ;; FIND-SYMBOL in *PACKAGE* never found the implementation's
-        ;; infinities, so .inf read as MOST-POSITIVE-DOUBLE-FLOAT
-        ;; (yaml-protocol#10).  float-features gives portable IEEE values.
-        ((inf-p s) float-features:double-float-positive-infinity)
-        ((ninf-p s) float-features:double-float-negative-infinity)
-        ((nan-p s) float-features:double-float-nan)
-        (t
-         ;; Only Core float syntax reaches the reader: other text such as
-         ;; `1.2.3' was read as a symbol and interned (yaml-protocol#26).
-         (when (%core-float-syntax-p s)
-           (%read-decimal-float s)))))))
+  (cond
+    ((zerop (length s)) nil)
+    ;; FIND-SYMBOL in *PACKAGE* never found the implementation's
+    ;; infinities, so .inf read as MOST-POSITIVE-DOUBLE-FLOAT
+    ;; (yaml-protocol#10).  float-features gives portable IEEE values.
+    ((%spelled-p s +inf-spellings+) float-features:double-float-positive-infinity)
+    ((%spelled-p s +negative-inf-spellings+) float-features:double-float-negative-infinity)
+    ((%spelled-p s +nan-spellings+) float-features:double-float-nan)
+    ;; Only Core float syntax reaches the reader: other text such as
+    ;; `1.2.3' was read as a symbol and interned (yaml-protocol#26).
+    ((%core-float-syntax-p s) (%read-decimal-float s))
+    (t nil)))
 
 (defun resolve-plain (s)
   "YAML 1.2 Core schema on a plain scalar (not 1.1 — NO is a string)."
   (declare (type string s) (optimize (speed 3) (safety 1)))
-  (let ((n (length s)))
-    (declare (type fixnum n))
-    (when (zerop n)
-      (return-from resolve-plain :null))
-    (let ((c (char s 0)))
-      (cond
-        ((or (char<= #\0 c #\9) (char= c #\+) (char= c #\-) (char= c #\.))
-         (or (%core-integer s) (%core-float s) s))
-        ((or (and (= n 1) (char= c #\~))
-             (and (= n 4) (or (string= s "null") (string= s "Null")
-                              (string= s "NULL") (string= s "true")
-                              (string= s "True") (string= s "TRUE"))))
-         (if (or (char= c #\~) (char= c #\n) (char= c #\N))
-             :null
-             t))
-        ((and (= n 5) (or (string= s "false") (string= s "False")
-                          (string= s "FALSE")))
-         nil)
-        (t s)))))
+  (when (zerop (length s))
+    (return-from resolve-plain :null))
+  ;; Dispatch on the first character first: most plain scalars are words.
+  (let ((c (char s 0)))
+    (cond
+      ((or (char<= #\0 c #\9) (char= c #\+) (char= c #\-) (char= c #\.))
+       (or (%core-integer s) (%core-float s) s))
+      ((or (> (length s) 5) (not (find c "~nNtTfF"))) s)
+      ((%spelled-p s +null-spellings+) :null)
+      ((%spelled-p s +true-spellings+) t)
+      ((%spelled-p s +false-spellings+) nil)
+      (t s))))
 
 (defun %event-escape (s)
   (with-output-to-string (o)
@@ -398,11 +397,13 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
 (defvar +merge-key+ (make-symbol "<<")
   "Composer stand-in for a plain `<<' mapping key (the merge key).")
 
+(defparameter +merge-tag+ (concatenate 'string +yaml-org-tag-prefix+ "merge"))
+
 (defun %merge-key-scalar-p (value tag style)
   "YAML merge key: a plain, untagged `<<' (or one tagged !!merge)."
   (and (equal value "<<")
        (or (and (null tag) (eq style :plain))
-           (equal tag "tag:yaml.org,2002:merge"))))
+           (equal tag +merge-tag+))))
 
 (defun assign-map-entry (ht key val)
   "KEY is +MERGE-KEY+ only for a plain, untagged `<<' key: that merges.
@@ -413,32 +414,51 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
         (%note-new-key ht k)
         (setf (gethash k ht) val))))
 
+;;; Explicit Core schema scalar tags: resolved tag -> function of the
+;;; scalar text giving (values VALUE FITS-P).
+(defun %core-tag (name)
+  (concatenate 'string +yaml-org-tag-prefix+ name))
+
+(defun %resolve-str (s) (values s t))
+
+(defun %resolve-null (s)
+  (declare (ignore s))
+  (values :null t))
+
+(defun %resolve-bool (s)
+  (cond ((%spelled-p s +true-spellings+) (values t t))
+        ((%spelled-p s +false-spellings+) (values nil t))
+        (t (values nil nil))))
+
+(defun %resolve-int (s)
+  (let ((v (or (%core-integer s) (ignore-errors (parse-integer s)))))
+    (values v (and v t))))
+
+(defun %resolve-float (s)
+  (let ((v (%core-float s)))
+    (values v (and v t))))
+
+(defparameter +core-scalar-resolvers+
+  (list (cons "!" #'%resolve-str)       ; [100] c-non-specific-tag → str
+        (cons (%core-tag "str") #'%resolve-str)
+        (cons (%core-tag "null") #'%resolve-null)
+        (cons (%core-tag "bool") #'%resolve-bool)
+        (cons (%core-tag "int") #'%resolve-int)
+        (cons (%core-tag "float") #'%resolve-float))
+  "Core schema scalar tags and their resolvers.")
+
 (defun %resolve-scalar-raw (raw tag style)
-  (let ((raw (or raw "")))
+  "RAW under TAG: a Core scalar tag resolves through its table entry (text
+   that does not fit stays a string); no tag, or another core tag on a
+   scalar, takes the plain rule for a plain scalar."
+  (let* ((raw (or raw ""))
+         (resolver (and tag (cdr (assoc tag +core-scalar-resolvers+ :test #'string=)))))
     (cond
-      ((null tag)
-       (if (eq style :plain)
-           (resolve-plain raw)
-           raw))
-      ;; [100] c-non-specific-tag `!` → tag:yaml.org,2002:str (JSON/Core).
-      ((or (string= tag "!")
-           (string= tag "tag:yaml.org,2002:str"))
-       raw)
-      ((string= tag "tag:yaml.org,2002:null")
-       :null)
-      ((string= tag "tag:yaml.org,2002:bool")
-       (cond
-         ((or (string= raw "true") (string= raw "True") (string= raw "TRUE")) t)
-         ((or (string= raw "false") (string= raw "False") (string= raw "FALSE")) nil)
-         (t raw)))
-      ((string= tag "tag:yaml.org,2002:int")
-       (or (%core-integer raw) (ignore-errors (parse-integer raw)) raw))
-      ((string= tag "tag:yaml.org,2002:float")
-       (or (%core-float raw) raw))
-      (t
-       (if (eq style :plain)
-           (resolve-plain raw)
-           raw)))))
+      (resolver
+       (multiple-value-bind (value fits) (funcall resolver raw)
+         (if fits value raw)))
+      ((eq style :plain) (resolve-plain raw))
+      (t raw))))
 
 (defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*))
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
