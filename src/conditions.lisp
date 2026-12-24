@@ -21,6 +21,19 @@ and COLUMN locate it when known; the message is the bare text.")
              (when (yaml-parse-error-line c)
                (format s " (line ~D, column ~D)"
                        (yaml-parse-error-line c) (yaml-parse-error-column c))))))
+
+(define-condition yaml-syntax-error (yaml-parse-error json-protocol:json-syntax-error)
+  ((cut :initarg :cut :initform nil :reader %syntax-error-cut
+        :documentation "Where the closed text ends: POSITION, or the backslash of an escape cut short.")
+   (closers :initarg :closers :initform "" :reader %syntax-error-closers
+            :documentation "Closing characters of the quoted scalar and flow collections open at the cut, innermost first."))
+  (:documentation "Text the YAML grammar rejects, end of input inside a quoted
+scalar or a flow collection included. Also a JSON-SYNTAX-ERROR, so a
+SERDES-SYNTAX-ERROR: the serdes position, line and column readers give the
+YAML ones, and EOF-P is true when the input ended at the cut. DECODE and
+DECODE-ALL offer SERDES-PROTOCOL:CLOSE-DOCUMENT with it when a document
+began before the cut. Unknown aliases, duplicate keys, tag errors and
+limits are other classes and never close."))
 (define-condition yaml-encode-error (yaml-error json-protocol:json-encode-error) ())
 (define-condition yaml-unsupported-feature (yaml-error) ())
 

@@ -161,6 +161,12 @@ earlier registration of TAG. Returns the resolved tag."
          (if (stringp v)
              (%resolve-scalar-raw v nil (yaml-tagged-style x))
              (%raw-value v memo)))))
+    ((%reference-p x)
+     (with-node-memo (x memo)
+       (%reference (%reference-name x) (%raw-value (%reference-target x) memo))))
+    ((%anchored-p x)                 ; reference markers, :ALIASES :REFERENCE
+     (with-node-memo (x memo)
+       (%anchored (%anchored-name x) (%raw-value (%anchored-node x) memo))))
     ((consp x)
      ;; Ordered mode (#23): an alist; its first cell exists before its content.
      (with-node-memo (x memo :placeholder (head (list (cons nil nil))))

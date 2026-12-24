@@ -10,7 +10,7 @@ jzon stays the RFC 8259 `:json` path — `json-protocol` does **not** depend on 
 
 | System | Role | version |
 |--------|------|---------|
-| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.11.0** |
+| `yaml-protocol` (`stack-yaml`) | YAML 1.2 events + compose + serdes `:yaml` | **0.12.0** |
 
 ```lisp
 (asdf:load-system "yaml-protocol")
@@ -45,6 +45,12 @@ Loading registers the serdes format `:yaml`; it does not change `serdes-protocol
 
 - serdes event parser for `:yaml`: `serdes-protocol:map-events` / `with-event-parser` give the same events as `:json` (#47). See [serdes events](#serdes-events).
 
+0.12.0 (needs serdes-protocol 0.6.0, json-protocol 0.16.0):
+
+- `:aliases :reference` on the event parser: `:anchor` / `:reference` events mirror the source; a recursive alias is a reference (#63). See [reference events](#reference-events).
+- `yaml-syntax-error` (a `yaml-parse-error` and a `json-protocol:json-syntax-error`) for text the grammar rejects; `:partial t` on `decode`, `decode-all`, `decode-octets` and the event parser; strict `decode` offers `serdes-protocol:close-document` (#64). See [partial documents](#partial-documents).
+- An undefined tag handle is a plain `yaml-parse-error` (a tag error, not a syntax error).
+
 ## Events
 
 `parse-events` is the parser. It returns packed `yaml-events` (stride-7 slots, not a vector of structs). Suite DSL kinds are `+STR` / `+DOC` / `+MAP` / `+SEQ` / `=VAL` / `=ALI` / …. Read with `(event-kind events i)` … `(event-value events i)`; `yaml-events-count` is the length. `box-events` allocates a vector of `yaml-event` if you need structs. Aliases are **not** resolved in the stream.
@@ -77,6 +83,40 @@ Empty / comment-only stream: events are `+STR` `-STR`; `decode` → `:null`; `de
 - `:max-string-length` (NIL = none): a longer string value or key signals `yaml-parse-limit-error` with limit `:max-string-length`.
 - Malformed text and source depth signal when the parser is made; the other errors at the `parse-next-event` that reaches them. EOF is `(values nil nil)` on every later call.
 - The text is composed once up front (like `decode`); events are then produced on demand.
+
+### Reference events
+
+`:aliases :reference` (0.12.0, #63; default `:replay`) gives the source's anchors and aliases as events:
+
+```lisp
+(serdes-protocol:map-events (lambda (e v) (print (list e v))) "&a [*a]"
+                            :format :yaml :aliases :reference)
+;; (:ANCHOR "a") (:BEGIN-ARRAY NIL) (:REFERENCE "a") (:END-ARRAY NIL)
+```
+
+- `(:anchor "name")` right before the first event of every anchored node, referenced or not. `(:reference "name")` at each alias in node position, a recursive one too. A redefined anchor: later references name the latest. Anchors are per document.
+- Keys stay `:object-key` strings: an anchor on a key is not announced, an alias to it is replayed as its `:value`, an alias as a key gives the key string.
+- `<<` merges stay expanded; the merged members carry no `:anchor` of their own. An alias whose node was not announced under that name (a key anchor, a node only reachable through a merge) is replayed.
+- A reference opens nothing (`:max-depth`). Tags, key strings, `:max-string-length`, unknown aliases and collection keys as in replay mode.
+- A consumer that binds an object at `:anchor` and places it at `:reference` rebuilds what `decode` gives, cycles and sharing included.
+
+## Partial documents
+
+Text the grammar rejects signals `yaml-syntax-error` (0.12.0, #64): a `yaml-parse-error` and a `json-protocol:json-syntax-error`, so a `serdes-protocol:serdes-syntax-error`. The serdes position / line / column readers equal the yaml ones; `serdes-syntax-error-eof-p` is true when the input ended there.
+
+```lisp
+(yaml-protocol:decode "a: [1, 2" :partial t)        ; → typed, raw, #<yaml-syntax-error>
+(yaml-protocol:decode-all text :partial t)           ; → docs, raws, incomplete
+(serdes-protocol:decode text :format :yaml :partial t)
+(handler-bind ((yaml-protocol:yaml-syntax-error #'serdes-protocol:close-document))
+  (yaml-protocol:decode "[1, 2"))                    ; → #(1 2)
+```
+
+- Closing: the text before the cut (the end of input, or the error position) is read with its open quoted scalars and flow collections closed, by YAML rules: `[1, ` → `[1]`, `{a: 1, b` → `{a: 1, b: null}`, `[tru` → `["tru"]`, `"abc\u00` → `"abc"`, `[1, 2]]` → `[1, 2]`. Complete documents are kept; anchors in the read part work as in `decode`.
+- Strict `decode` / `decode-all` offer `serdes-protocol:close-document` with the condition when a document began before the cut. Nothing began (`@x`, `]`): the error stands, no restart. When the closed text fails again further back it is closed there; otherwise the first error stands.
+- `:partial t` adds a third value INCOMPLETE (the closed condition, or NIL). Without it the values are as before.
+- Never syntax errors, never closed: unknown aliases, duplicate keys, tag errors, collection keys, limits.
+- The event parser takes `:partial t` too (with `:aliases` as well): events of the closed documents, and `serdes-protocol:event-parser-incomplete` gives the condition after EOF.
 
 ## Object creation
 

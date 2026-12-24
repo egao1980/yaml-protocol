@@ -47,21 +47,21 @@
  (:system "global-vars" :version "1.0.0" :index-digest
   "sha256:2ee2b7ba9d2cc298cb8d4556822c7aded9437e3ce080e1162f9da5c3a5ac0fd7"
   :registry "https://ghcr.io")
- (:system "json-backend-jzon" :version "0.12.0" :index-digest
-  "sha256:a3e4f8dcebcf57a972661b4891222de3d5627a91e8371896a36ef6037fd438fb"
+ (:system "json-backend-jzon" :version "0.13.0" :index-digest
+  "sha256:e2624ea30e06fdf8f5d99421a8b88c2af4d73cc4d481f901930e9ab13107109d"
   :registry "https://ghcr.io" :source-digest
-  "sha256:8b583fd2a6c063a93c7cf08c42e9b1a2dfa159559c0962b72a2d780ce3d39645")
- (:system "json-protocol" :version "0.15.0" :index-digest
-  "sha256:2a1612cd090549ca39d3a5caf875c914924ed51732727a2b4afff4bed7f77c85"
+  "sha256:03c4cf463aec2c0558628425618592e5af81fd69b4ae16159b260bb78a21b51e")
+ (:system "json-protocol" :version "0.16.0" :index-digest
+  "sha256:7f2acc00886381a83e24c1cffcf5fe2c074f9aae8dfd97acb86e2f49b6ae80ff"
   :registry "https://ghcr.io" :source-digest
-  "sha256:92fcf481d72da52a3de9e8357baeb645676426574a218cef53c0ce624a945a42")
+  "sha256:f2b08f49852bd8da37ba0662281ed42069e87b2aa65b702b247126b60b0348d1")
  (:system "rove" :version "0.13.3" :index-digest
   "sha256:0091f1a087230a6e0b7f916c4a6305b4d601ed5ac44029f2b92a3eaed7a5b51e"
   :registry "https://ghcr.io")
- (:system "serdes-protocol" :version "0.5.0" :index-digest
-  "sha256:2f1bad05cb1ddf3060ab7442a77bfa4860fad04050e29ba3a6cd625765600d94"
+ (:system "serdes-protocol" :version "0.6.0" :index-digest
+  "sha256:1993bb6e2934cb4c42786bf565a8375cc92bc9064714d791a3e328e6e35972ce"
   :registry "https://ghcr.io" :source-digest
-  "sha256:aa2bea8851313ee4c8ea8c624e6f3d5dc2c8dc710230bab3275cf1f5727003dd")
+  "sha256:f04a2d8a9979d537c02ee7aa9757ce6c77fb8a381d3aeca9f2d725e712bdacb9")
  (:system "trivial-features" :version "1.0.2" :index-digest
   "sha256:433c8dcbd97c2124d8892a31add7e5bcffdc0bfa5ede0790585903133beaafe8"
   :registry "https://ghcr.io" :source-digest
@@ -80,4 +80,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("yaml-protocol.asd"
-   "sha256:20e1d7cd8a228010c5d276f433d1a64f95c7817753ccf090a03a02e4ee75b0d3")))
+   "sha256:0a2408ebbb2f834257df61bec577bb89fcb496a3c8b5122321010a9f1537bcf1")))

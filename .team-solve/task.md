@@ -1,13 +1,13 @@
 ---
 system: yaml-protocol
 test-system: yaml-protocol/tests
-brief: docs/serdes-events.md
+brief: docs/refs-partial.md
 ---
 
-Implement the serdes event parser for `:yaml` (egao1980/yaml-protocol#47), exactly as `docs/serdes-events.md` locks it.
+Implement reference events (egao1980/yaml-protocol#63) and partial YAML documents (egao1980/yaml-protocol#64), exactly as `docs/refs-partial.md` locks them. Needs serdes-protocol 0.6.0 (egao1980/serdes-protocol#47, #48) and json-protocol 0.16.0 (egao1980/json-protocol#93) published first; raise the `:depends-on` floors.
 
-- `serdes-protocol:backend-make-event-parser` on `yaml-serdes-backend`, a `serdes-protocol:serdes-event-parser` subclass, `parse-next-event` returning `(values event value)` and `nil` at EOF and after.
-- Event mapping, several documents, aliases, tags, `<<` merges and the depth / string-length limits as the brief states them.
-- serdes-protocol through its exported API only. Anything the serdes event set cannot express is a design issue on serdes-protocol, not a new event kind here.
+- Event parser: `:aliases :reference` emits `:anchor` / `:reference` mirroring the source (recursive aliases are references); `:replay` unchanged. Anchor names come from the parser events.
+- `yaml-syntax-error` (a `yaml-parse-error` and a `json-protocol:json-syntax-error`) for text errors, positions shared with the serdes readers; `close-document` from strict `decode`; `:partial t` on `decode` / `decode-all` (third value) and on the event parser.
+- serdes-protocol and json-protocol through their exported API only.
 
-Done when `tests/serdes-events-test.lisp` passes and the full suite stays green. Do not edit `tests/`, this file or `docs/serdes-events.md`.
+Done when `tests/refs-partial-test.lisp` passes and the full suite stays green. Do not edit `tests/`, this file or `docs/refs-partial.md`.

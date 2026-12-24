@@ -208,12 +208,26 @@
                (fill-pointer (ys-events ,s)) ,fp
                (ys-live ,s) ,live
                (fill-pointer (ys-buf ,s)) ,buf-fp)))))
+(defvar *open-closers* '()
+  "Closing characters of the quoted scalar and flow collections being read,
+   innermost first. Bound (never set) where each opens, so lookahead rewinds
+   it for free.")
+
+(defvar *escape-start* nil
+  "Position of the backslash of the escape being read, or NIL.")
+
 (defun fail-parse (ys fmt &rest args)
+  "Signal YAML-SYNTAX-ERROR at YS's position: the grammar rejects the text.
+   EOF-P is true at the end of input; CUT and CLOSERS say how CLOSE-DOCUMENT
+   closes the text there."
   (let ((pos (ys-pos ys)))
     (multiple-value-bind (line column) (text-mark (ys-text ys) pos)
-      (error 'yaml-parse-error
+      (error 'yaml-syntax-error
              :message (apply #'format nil fmt args)
-             :position pos :line line :column column))))
+             :position pos :line line :column column
+             :eof-p (>= pos (ys-len ys))
+             :cut (or *escape-start* pos)
+             :closers (coerce *open-closers* 'string)))))
 
 ;;; Scanner vocabulary (yaml-protocol#43).
 
@@ -475,7 +489,8 @@
                   (suffix (percent-decode ys (subseq rest (1+ bang))))
                   (prefix (gethash handle (ys-tag-handles ys))))
              (unless prefix
-               (fail-parse ys "undefined tag handle ~A" handle))
+               (error 'yaml-parse-error
+                      :message (format nil "undefined tag handle ~A" handle)))
              (concatenate 'string prefix suffix))
            (let ((prefix (gethash "!" (ys-tag-handles ys) "!")))
              (concatenate 'string prefix (percent-decode ys rest))))))
@@ -653,67 +668,70 @@
    escaped tabs are already [62] ns-esc-char and stay (DE56/00)."
   (ys-expect ys #\")
   (ys-buf-clear ys)
-  (let ((pending-fp nil))
-    (flet ((flush-pending ()
-             (setf pending-fp nil))
-           (discard-pending ()
-             (when pending-fp
-               (setf (fill-pointer (ys-buf ys)) pending-fp
-                     pending-fp nil))))
-      (loop
-        (let ((c (ys-peek ys)))
-          (cond
-            ((null c) (fail-parse ys "unterminated double-quoted string"))
-            ((char= c #\")
-             (flush-pending)
-             (ys-next ys)
-             (return (ys-buf-take ys)))
-            ((c-forbidden-p ys)
-             (fail-parse ys "document marker inside double-quoted scalar"))
-            ((char= c #\\)
-             (flush-pending)
-             (ys-next ys)
-             (let ((x (c-ns-esc-char ys)))
-               (if (eq x :escaped-break)
-                   ;; [112] s-double-escaped → [69] s-flow-line-prefix = s-indent.
-                   ;; Leading spaces are prefix (565N); `\`+space after that is content (NP9H).
-                   (loop while (s-space-p (ys-peek ys))
-                         do (ys-next ys))
-                   (ys-buf-push ys x))))
-            ((b-break-p c)
-             (when single-line
-               (fail-parse ys "multiline implicit key"))
-             (discard-pending)
-             (s-flow-folded ys indent))
-            ((s-white-p c)
-             (unless pending-fp
-               (setf pending-fp (fill-pointer (ys-buf ys))))
-             (ys-buf-push ys (ys-next ys)))
-            (t
-             (flush-pending)
-             (ys-buf-push ys (ys-next ys)))))))))
+  (let ((*open-closers* (cons #\" *open-closers*)))
+    (let ((pending-fp nil))
+      (flet ((flush-pending ()
+               (setf pending-fp nil))
+             (discard-pending ()
+               (when pending-fp
+                 (setf (fill-pointer (ys-buf ys)) pending-fp
+                       pending-fp nil))))
+        (loop
+          (let ((c (ys-peek ys)))
+            (cond
+              ((null c) (fail-parse ys "unterminated double-quoted string"))
+              ((char= c #\")
+               (flush-pending)
+               (ys-next ys)
+               (return (ys-buf-take ys)))
+              ((c-forbidden-p ys)
+               (fail-parse ys "document marker inside double-quoted scalar"))
+              ((char= c #\\)
+               (flush-pending)
+               (ys-next ys)
+               (let ((x (let ((*escape-start* (1- (ys-pos ys))))
+                          (c-ns-esc-char ys))))
+                 (if (eq x :escaped-break)
+                     ;; [112] s-double-escaped → [69] s-flow-line-prefix = s-indent.
+                     ;; Leading spaces are prefix (565N); `\`+space after that is content (NP9H).
+                     (loop while (s-space-p (ys-peek ys))
+                           do (ys-next ys))
+                     (ys-buf-push ys x))))
+              ((b-break-p c)
+               (when single-line
+                 (fail-parse ys "multiline implicit key"))
+               (discard-pending)
+               (s-flow-folded ys indent))
+              ((s-white-p c)
+               (unless pending-fp
+                 (setf pending-fp (fill-pointer (ys-buf ys))))
+               (ys-buf-push ys (ys-next ys)))
+              (t
+               (flush-pending)
+               (ys-buf-push ys (ys-next ys))))))))))
 
 (defun c-single-quoted (ys &key (indent -1) single-line)
   "[120] c-single-quoted(n,c) / [121] nb-single-text. [117] c-quoted-quote = ''."
   (ys-expect ys #\')
   (ys-buf-clear ys)
-  (loop
-    (let ((c (ys-peek ys)))
-      (cond
-        ((null c) (fail-parse ys "unterminated single-quoted string"))
-        ((char= c #\')
-         (ys-next ys)
-         (if (eql (ys-peek ys) #\')
-             (ys-buf-push ys (ys-next ys))
-             (return (ys-buf-take ys))))
-        ((c-forbidden-p ys)
-         (fail-parse ys "document marker inside single-quoted scalar"))
-        ((b-break-p c)
-         (when single-line
-           (fail-parse ys "multiline implicit key"))
-         (s-flow-folded ys indent))
-        (t
-         (ys-buf-push ys (ys-next ys)))))))
+  (let ((*open-closers* (cons #\' *open-closers*)))
+    (loop
+        (let ((c (ys-peek ys)))
+          (cond
+            ((null c) (fail-parse ys "unterminated single-quoted string"))
+            ((char= c #\')
+             (ys-next ys)
+             (if (eql (ys-peek ys) #\')
+                 (ys-buf-push ys (ys-next ys))
+                 (return (ys-buf-take ys))))
+            ((c-forbidden-p ys)
+             (fail-parse ys "document marker inside single-quoted scalar"))
+            ((b-break-p c)
+             (when single-line
+               (fail-parse ys "multiline implicit key"))
+             (s-flow-folded ys indent))
+            (t
+             (ys-buf-push ys (ys-next ys))))))))
 
 (defun plain-stop-p (c flow)
   "[129]/[132] — flow indicators end ns-plain. Breaks are [133] vs [135]."
@@ -1132,28 +1150,29 @@
   (ys-expect ys #\[)
   (emit ys :sequence-start :flow-p t :anchor anchor :tag tag)
   (s-l-comments ys)
-  (flet ((end-p ()
-           (when (ys-accept ys #\])
-             (emit ys :sequence-end)
-             t)))
-    (loop
-      (s-l-comments ys)
-      (when (c-forbidden-p ys)
-        (fail-parse ys "document marker in flow"))
-      (s-flow-line-prefix-ok ys indent)
-      (when (end-p) (return))
-      (when (eql (ys-peek ys) #\,)
-        (fail-parse ys "empty entry in flow sequence"))
-      (ns-flow-seq-entry ys :indent indent)
-      (s-l-comments ys)
-      (cond
-        ((end-p) (return))
-        ((ys-accept ys #\,)
-         (s-l-comments ys)
-         (when (eql (ys-peek ys) #\,)
-           (fail-parse ys "empty entry in flow sequence"))
-         (when (end-p) (return)))
-        (t (fail-parse ys "expected , or ] in flow sequence"))))))
+  (let ((*open-closers* (cons #\] *open-closers*)))
+    (flet ((end-p ()
+             (when (ys-accept ys #\])
+               (emit ys :sequence-end)
+               t)))
+      (loop
+        (s-l-comments ys)
+        (when (c-forbidden-p ys)
+          (fail-parse ys "document marker in flow"))
+        (s-flow-line-prefix-ok ys indent)
+        (when (end-p) (return))
+        (when (eql (ys-peek ys) #\,)
+          (fail-parse ys "empty entry in flow sequence"))
+        (ns-flow-seq-entry ys :indent indent)
+        (s-l-comments ys)
+        (cond
+          ((end-p) (return))
+          ((ys-accept ys #\,)
+           (s-l-comments ys)
+           (when (eql (ys-peek ys) #\,)
+             (fail-parse ys "empty entry in flow sequence"))
+           (when (end-p) (return)))
+          (t (fail-parse ys "expected , or ] in flow sequence")))))))
 
 (defun ns-flow-map-explicit-entry (ys &key (indent -1))
   "[143] ns-flow-map-explicit-entry(n,c)"
@@ -1201,22 +1220,23 @@
   (ys-expect ys #\{)
   (emit ys :mapping-start :flow-p t :anchor anchor :tag tag)
   (s-l-comments ys)
-  (flet ((end-p ()
-           (when (ys-accept ys #\})
-             (emit ys :mapping-end)
-             t)))
-    (loop
-      (s-l-comments ys)
-      (when (c-forbidden-p ys)
-        (fail-parse ys "document marker in flow"))
-      (s-flow-line-prefix-ok ys indent)
-      (when (end-p) (return))
-      (ns-flow-map-entry ys :indent indent)
-      (s-l-comments ys)
-      (cond
-        ((end-p) (return))
-        ((ys-accept ys #\,))
-        (t (fail-parse ys "expected , or } in flow mapping"))))))
+  (let ((*open-closers* (cons #\} *open-closers*)))
+    (flet ((end-p ()
+             (when (ys-accept ys #\})
+               (emit ys :mapping-end)
+               t)))
+      (loop
+        (s-l-comments ys)
+        (when (c-forbidden-p ys)
+          (fail-parse ys "document marker in flow"))
+        (s-flow-line-prefix-ok ys indent)
+        (when (end-p) (return))
+        (ns-flow-map-entry ys :indent indent)
+        (s-l-comments ys)
+        (cond
+          ((end-p) (return))
+          ((ys-accept ys #\,))
+          (t (fail-parse ys "expected , or } in flow mapping")))))))
 
 (defun l+block-sequence (ys &key anchor tag)
   "[183] l+block-sequence(n)"
@@ -1883,14 +1903,64 @@
     (%run-parser ys)
     (take-events ys)))
 
+(defun live-began-p (live)
+  "LIVE holds a composed document, a root node or an open collection."
+  (or (live-composer-docs live)
+      (live-composer-stack live)
+      (not (eq (live-composer-root live) :empty))))
+
+(defun %closed-text (text e)
+  "TEXT before E's cut, then its open quote closed, then a newline (a cut
+   comment would eat the brackets) and its open brackets, innermost first."
+  (let* ((closers (%syntax-error-closers e))
+         (quote-p (and (plusp (length closers)) (find (char closers 0) "\"'")))
+         (brackets (if quote-p (subseq closers 1) closers)))
+    (concatenate 'string
+                 (subseq text 0 (%syntax-error-cut e))
+                 (if quote-p (string (char closers 0)) "")
+                 (if (plusp (length brackets)) (string #\Newline) "")
+                 brackets)))
+
+(defun %parse-closed (text failure all)
+  "Parse the closed text of FAILURE strictly. A syntax error in it with a
+   strictly earlier cut is closed again; any other one means closing failed:
+   FAILURE is signalled again, now with no CLOSE-DOCUMENT. Other errors
+   (duplicate keys, limits) are signalled as themselves."
+  (handler-bind ((yaml-syntax-error
+                   (lambda (e)
+                     (unless (eq e failure)
+                       (let ((r (find-restart 'serdes-protocol:close-document e)))
+                         (if (and r (< (%syntax-error-cut e) (%syntax-error-cut failure)))
+                             (invoke-restart r)
+                             (error failure)))))))
+    (parse-yaml (%closed-text text failure) :all all)))
+
 (defun parse-yaml-live (text &key all)
+  "→ (values VALUE TAGGED-P), or (values VALUE TAGGED-P INCOMPLETE) when a
+   handler invoked CLOSE-DOCUMENT on the YAML-SYNTAX-ERROR INCOMPLETE.
+   The restart is visible for that condition only, and only when a document
+   began before the cut (something open, or a node or document composed)."
   (let ((ys (make-ys (or text "")))
         ;; Fixed small start size per collection; a length-based hint
         ;; preallocated every map / seq and exhausted the heap (#15).
-        (live (make-live-composer)))
+        (live (make-live-composer))
+        (failure nil))
     (setf (ys-live ys) live)
-    (%run-parser ys)
-    (live-result live :all all)))
+    (restart-case
+        (handler-bind ((yaml-syntax-error
+                         (lambda (e)
+                           ;; Decides at signal time, then declines.
+                           (when (and (null failure)
+                                      (or (plusp (length (%syntax-error-closers e)))
+                                          (live-began-p live)))
+                             (setf failure e)))))
+          (%run-parser ys)
+          (live-result live :all all))
+      (serdes-protocol:close-document ()
+        :report "Return what was read, open strings and collections closed."
+        :test (lambda (c) (and failure (or (null c) (eq c failure))))
+        (multiple-value-bind (value tagged-p) (%parse-closed text failure all)
+          (values value tagged-p failure))))))
 
 (defun parse-yaml (text &key all)
   (let ((text (or text "")))
