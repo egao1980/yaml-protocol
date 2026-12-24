@@ -857,3 +857,29 @@ same single."
   (ok (equal (string (code-char #x263A)) (decode "\"\\u263A\"")))
   (ok (equal (string (code-char #x1F600)) (decode "\"\\U0001F600\"")))
   (ok (equal "A" (decode "\"\\x41\""))))
+
+;;; yaml-protocol#55: a missing backend is a recoverable set-up error.
+(deftest missing-backend-restarts
+  (let ((*yaml-backend* nil))
+    (ok (signals (decode "a") 'yaml-backend-missing))
+    (ok (signals (encode 1) 'yaml-backend-missing))
+    (ok (equal "a" (handler-bind ((yaml-backend-missing
+                                    (lambda (c) (declare (ignore c))
+                                      (use-value (make-instance 'yaml-protocol::native-yaml-backend)))))
+                     (decode "a"))))
+    (ok (null *yaml-backend*))
+    (ok (equal "b" (handler-bind ((yaml-backend-missing
+                                    (lambda (c) (declare (ignore c)) (invoke-restart 'store-value))))
+                     (decode "b"))))
+    (ok (typep *yaml-backend* 'yaml-protocol::native-yaml-backend))))
+
+(deftest serdes-empty-stream-eof-twice
+  (with-input-from-string (s "")
+    (let ((in (serdes-protocol:make-input-stream s :format :yaml)))
+      (ok (eq :eof (serdes-protocol:stream-decode-value in)))
+      (ok (eq :eof (serdes-protocol:stream-decode-value in)))))
+  (with-input-from-string (s (format nil "a: 1~%---~%b~%"))
+    (let ((in (serdes-protocol:make-input-stream s :format :yaml)))
+      (ok (hash-table-p (serdes-protocol:stream-decode-value in)))
+      (ok (equal "b" (serdes-protocol:stream-decode-value in)))
+      (ok (eq :eof (serdes-protocol:stream-decode-value in))))))

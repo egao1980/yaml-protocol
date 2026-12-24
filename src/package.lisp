@@ -80,6 +80,8 @@
            #:yaml-object-key-error-class
            #:yaml-parse-error-position
            #:yaml-parse-error-line
-           #:yaml-parse-error-column))
+           #:yaml-parse-error-column
+           #:yaml-backend-missing
+           #:current-backend))
 
 (in-package #:yaml-protocol)

@@ -35,15 +35,28 @@
 (defun false-p (object)
   (json-protocol:false-p object))
 
+(defun current-backend ()
+  "*YAML-BACKEND*, or YAML-BACKEND-MISSING when it is NIL (USE-VALUE: a
+   backend for this call; STORE-VALUE: install one, the native by default)."
+  (or *yaml-backend*
+      (restart-case
+          (error 'yaml-backend-missing
+                 :message "*yaml-backend* is NIL: call use-yaml-backend or bind one")
+        (use-value (backend)
+          :report "Use a YAML backend for this call."
+          backend)
+        (store-value (&optional (backend (make-instance 'native-yaml-backend)))
+          :report "Install the native YAML backend in *YAML-BACKEND*."
+          (setf *yaml-backend* backend)))))
+
 (defun %source-string (source)
-  (etypecase source
-    (string source)
-    ((vector (unsigned-byte 8))
-     (encoding-protocol:decode source))
-    (stream
-     (with-output-to-string (o)
-       (loop for c = (read-char source nil nil)
-             while c do (write-char c o))))))
+  "SOURCE (string, UTF-8 octets or character stream) as a string. Bad UTF-8
+   or a stream error is a YAML-PARSE-ERROR (the JSON one as its cause)."
+  (handler-case (json-protocol:source-text source)
+    (json-protocol:json-parse-error (e)
+      (error 'yaml-parse-error
+             :message (format nil "YAML source: ~A" (json-protocol:json-error-message e))
+             :cause e))))
 
 (defclass native-yaml-backend (yaml-backend) ()
   (:documentation "Built-in YAML 1.2 parser/emitter (JSON-compatible Core schema)."))
@@ -111,9 +124,7 @@
                                 (class-name class) e))))))
 
 (defun parse-events (source)
-  "Parse SOURCE to packed YAML-EVENTS (stride 7). Box with BOX-EVENTS."
-  (unless *yaml-backend*
-    (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
+  "Parse SOURCE to packed YAML-EVENTS (stride +EV-STRIDE+). Box with BOX-EVENTS."
   (json-protocol:with-json-translation (yaml-parse-error :prefix "YAML parse failed")
     (parse-events-from-string (%source-string source))))
 
@@ -176,9 +187,7 @@
   "Encode VALUE as YAML. Default STYLE is :block. :json is optional.
    YAML-TAGGED values and objects of a type registered in TAGS are written
    with their tag (:json writes the content only)."
-  (unless *yaml-backend*
-    (error 'yaml-encode-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-encode *yaml-backend* value :stream stream :style style :tags tags))
+  (backend-encode (current-backend) value :stream stream :style style :tags tags))
 
 (defun decode (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
   "Decode the first YAML 1.2 document. Valid JSON is valid YAML.
@@ -189,17 +198,13 @@
    EQ to TYPED when the document has no such tag.
    ORDERED true → mappings are alists in document key order (encode writes
    them in that order); an empty mapping stays an empty hash-table."
-  (unless *yaml-backend*
-    (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-decode *yaml-backend* source :object-class object-class :tags tags
-                                        :ordered ordered))
+  (backend-decode (current-backend) source :object-class object-class :tags tags
+                                           :ordered ordered))
 
 (defun decode-all (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
   "Decode every YAML document in SOURCE → (values TYPED-VECTOR RAW-VECTOR)."
-  (unless *yaml-backend*
-    (error 'yaml-parse-error :message "*yaml-backend* is unbound — load yaml-protocol"))
-  (backend-decode *yaml-backend* source :all t :object-class object-class :tags tags
-                                        :ordered ordered))
+  (backend-decode (current-backend) source :all t :object-class object-class :tags tags
+                                           :ordered ordered))
 
 (defun encode-to-octets (value &key (style *default-yaml-style*) (tags *yaml-tags*))
   (encoding-protocol:encode (encode value :style style :tags tags)))

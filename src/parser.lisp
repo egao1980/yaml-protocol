@@ -1862,17 +1862,22 @@
           (values val t)
           (values nil nil)))))
 
+(defun %run-parser (ys)
+  "The whole stream on YS: BOM, tag handles, +STR, documents, -STR. Errors
+   the parser or a live composer signals get YS's position."
+  (handler-bind ((yaml-parse-error
+                   (lambda (e) (mark-parse-error e (ys-text ys) (ys-pos ys)))))
+    (c-byte-order-mark ys)
+    (reset-tag-handles ys)
+    (emit ys :stream-start)
+    (l-yaml-stream ys)
+    (emit ys :stream-end)))
+
 (defun parse-events-from-string (text)
   ;; A fresh YS per call: a shared cache let threads parse each other's
   ;; text (yaml-protocol#25).
   (let ((ys (make-ys (or text ""))))
-    (handler-bind ((yaml-parse-error
-                     (lambda (e) (mark-parse-error e (ys-text ys) (ys-pos ys)))))
-      (c-byte-order-mark ys)
-      (reset-tag-handles ys)
-      (emit ys :stream-start)
-      (l-yaml-stream ys)
-      (emit ys :stream-end))
+    (%run-parser ys)
     (take-events ys)))
 
 (defun parse-yaml-live (text &key all)
@@ -1881,15 +1886,7 @@
         ;; preallocated every map / seq and exhausted the heap (#15).
         (live (make-live-composer)))
     (setf (ys-live ys) live)
-    ;; Composer errors (unknown alias, bad merge, depth) happen at the
-    ;; event the parser just emitted: mark them with its position.
-    (handler-bind ((yaml-parse-error
-                     (lambda (e) (mark-parse-error e (ys-text ys) (ys-pos ys)))))
-      (c-byte-order-mark ys)
-      (reset-tag-handles ys)
-      (emit ys :stream-start)
-      (l-yaml-stream ys)
-      (emit ys :stream-end))
+    (%run-parser ys)
     (live-result live :all all)))
 
 (defun parse-yaml (text &key all)

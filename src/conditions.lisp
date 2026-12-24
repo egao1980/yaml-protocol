@@ -35,6 +35,11 @@ keyword) to pass instead.")
                      (yaml-object-key-error-key c)
                      (yaml-object-key-error-class c)))))
 
+(define-condition yaml-backend-missing (yaml-error) ()
+  (:documentation "*YAML-BACKEND* is NIL when ENCODE / DECODE needs it. Restarts:
+USE-VALUE takes a backend for this call; STORE-VALUE installs one (by default
+the native backend) in *YAML-BACKEND*."))
+
 (define-condition yaml-parse-limit-error (yaml-parse-error json-protocol:json-parse-limit-error) ()
   (:documentation "Input nests collections deeper than *YAML-MAX-DEPTH*. Also a
 JSON-PARSE-LIMIT-ERROR: LIMIT is :MAX-DEPTH, VALUE the limit in force."))
