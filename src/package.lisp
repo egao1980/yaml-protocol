@@ -83,6 +83,7 @@
            #:yaml-parse-error-column
            #:yaml-backend-missing
            #:current-backend
-           #:yaml-unsupported-value-error))
+           #:yaml-unsupported-value-error
+           #:yaml-duplicate-key-error))
 
 (in-package #:yaml-protocol)

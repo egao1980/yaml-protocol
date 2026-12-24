@@ -947,3 +947,32 @@ same single."
                  (encode (vector float-features:double-float-nan
                                  float-features:double-float-positive-infinity
                                  float-features:double-float-negative-infinity)))))))
+
+;;; yaml-protocol#52: repeated keys follow json-protocol's policy.
+(deftest duplicate-keys-policy
+  (let ((block (format nil "a: 1~%b: 2~%a: 3~%"))
+        (flow "{a: 1, b: 2, a: 3}")
+        (json "{\"a\":1,\"b\":2,\"a\":3}"))
+    (dolist (text (list block flow json))
+      (ok (= 3 (gethash "a" (decode text))) "default: last wins")
+      (ok (= 3 (gethash "a" (decode text :duplicate-keys :last))))
+      (ok (= 1 (gethash "a" (decode text :duplicate-keys :first))))
+      (ok (equal '(("a" . 1) ("b" . 2)) (decode text :duplicate-keys :first :ordered t)))
+      (ok (equal '(("a" . 3) ("b" . 2)) (decode text :duplicate-keys :last :ordered t)))
+      (ok (signals (decode text :duplicate-keys :error) 'yaml-duplicate-key-error))
+      (ok (signals (decode text :duplicate-keys :error) 'json:json-duplicate-name-error))
+      (ok (signals (decode text :duplicate-keys :error) 'yaml-parse-error))
+      (ok (= 1 (gethash "a" (handler-bind ((yaml-duplicate-key-error #'continue))
+                              (decode text :duplicate-keys :error)))))
+      (ok (= 9 (gethash "a" (handler-bind ((yaml-duplicate-key-error
+                                             (lambda (e) (declare (ignore e)) (use-value 9))))
+                              (decode text :duplicate-keys :error)))))
+      (let ((json:*json-duplicate-keys* :first))
+        (ok (= 1 (gethash "a" (decode text))) "the variable is the default")))
+    (ok (signals (decode "{1: a, \"1\": b}" :duplicate-keys :error) 'yaml-duplicate-key-error)
+        "1 and \"1\" are one key")
+    (ok (signals (compose-events (parse-events block) :duplicate-keys :error)
+                 'yaml-duplicate-key-error))
+    (ok (= 1 (gethash "a" (gethash "c" (decode (format nil "b: &m {a: 0}~%c:~%  <<: *m~%  a: 1~%")
+                                               :duplicate-keys :error))))
+        "a key repeated through << does not signal")))

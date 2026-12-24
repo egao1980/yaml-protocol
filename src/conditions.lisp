@@ -40,6 +40,12 @@ keyword) to pass instead.")
 USE-VALUE takes a backend for this call; STORE-VALUE installs one (by default
 the native backend) in *YAML-BACKEND*."))
 
+(define-condition yaml-duplicate-key-error
+    (yaml-parse-error json-protocol:json-duplicate-name-error) ()
+  (:documentation "A mapping repeats a key under :DUPLICATE-KEYS :ERROR (YAML 1.2.2
+3.2.1.1: keys are unique). Restarts as JSON-PROTOCOL:STORE-MEMBER: CONTINUE
+keeps the first value, USE-VALUE stores the value given."))
+
 (define-condition yaml-unsupported-value-error
     (yaml-encode-error json-protocol:json-unsupported-value-error) ()
   (:documentation "ENCODE met a value outside the YAML mapping (a character, a

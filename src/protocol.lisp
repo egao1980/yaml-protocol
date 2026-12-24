@@ -163,9 +163,12 @@
 
 (defmethod backend-decode ((backend native-yaml-backend) source
                            &key all object-class (tags *yaml-tags*)
-                             (ordered *decode-ordered*))
+                             (ordered *decode-ordered*)
+                             (duplicate-keys json-protocol:*json-duplicate-keys*))
   (declare (ignore backend))
-  (let ((*key-order* (and ordered (make-hash-table :test #'eq))))
+  (let ((*key-order* (and ordered (make-hash-table :test #'eq)))
+        (json-protocol:*json-duplicate-keys* duplicate-keys)
+        (*merged-keys* (make-hash-table :test #'eq)))
     (%backend-decode source all object-class tags)))
 
 (defun %backend-decode (source all object-class tags)
@@ -222,7 +225,8 @@
    with their tag (:json writes the content only)."
   (backend-encode (current-backend) value :stream stream :style style :tags tags))
 
-(defun decode (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
+(defun decode (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*)
+                        (duplicate-keys json-protocol:*json-duplicate-keys*))
   "Decode the first YAML 1.2 document. Valid JSON is valid YAML.
    Empty / comment-only stream → :null.
    OBJECT-CLASS is optional post-compose initialization (see INITIALIZE-OBJECT).
@@ -230,20 +234,28 @@
    object a decode handler in TAGS builds); RAW is the tag-free JSON graph,
    EQ to TYPED when the document has no such tag.
    ORDERED true → mappings are alists in document key order (encode writes
-   them in that order); an empty mapping stays an empty hash-table."
+   them in that order); an empty mapping stays an empty hash-table.
+   DUPLICATE-KEYS: a repeated mapping key, as json-protocol: :BACKEND or
+   :LAST (last wins), :FIRST, :ERROR (YAML-DUPLICATE-KEY-ERROR). `<<'
+   merges never count as repeats."
   (backend-decode (current-backend) source :object-class object-class :tags tags
-                                           :ordered ordered))
+                                           :ordered ordered
+                                           :duplicate-keys duplicate-keys))
 
-(defun decode-all (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
+(defun decode-all (source &key object-class (tags *yaml-tags*) (ordered *decode-ordered*)
+                            (duplicate-keys json-protocol:*json-duplicate-keys*))
   "Decode every YAML document in SOURCE → (values TYPED-VECTOR RAW-VECTOR)."
   (backend-decode (current-backend) source :all t :object-class object-class :tags tags
-                                           :ordered ordered))
+                                           :ordered ordered
+                                           :duplicate-keys duplicate-keys))
 
 (defun encode-to-octets (value &key (style *default-yaml-style*) (tags *yaml-tags*))
   (encoding-protocol:encode (encode value :style style :tags tags)))
 
-(defun decode-octets (octets &key object-class (tags *yaml-tags*) (ordered *decode-ordered*))
-  (decode octets :object-class object-class :tags tags :ordered ordered))
+(defun decode-octets (octets &key object-class (tags *yaml-tags*) (ordered *decode-ordered*)
+                               (duplicate-keys json-protocol:*json-duplicate-keys*))
+  (decode octets :object-class object-class :tags tags :ordered ordered
+                 :duplicate-keys duplicate-keys))
 
 (eval-when (:load-toplevel :execute)
   (use-yaml-backend))

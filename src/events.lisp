@@ -382,14 +382,25 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
     ((numberp key) (%number-text key))
     (t key)))
 
+(defvar *merged-keys* nil
+  "NIL, or an EQ hash-table: mapping → EQUAL set of the keys `<<' put there.
+   Bound per decode / compose-events.")
+
 (defun merge-mapping (dest src)
   "YAML merge key <<. Existing keys win; in a sequence of mappings an
-   earlier one wins over a later one (yaml.org/type/merge.html)."
+   earlier one wins over a later one (yaml.org/type/merge.html). Keys merged
+   in are noted in *MERGED-KEYS*: an explicit key later replaces them
+   without counting as a repeat."
   (cond
     ((hash-table-p src)
      (dolist (k (%ordered-keys src))
        (unless (nth-value 1 (gethash k dest))
          (%note-new-key dest k)
+         (when *merged-keys*
+           (setf (gethash k (or (gethash dest *merged-keys*)
+                                (setf (gethash dest *merged-keys*)
+                                      (make-hash-table :test #'equal))))
+                 t))
          (setf (gethash k dest) (gethash k src)))))
     ((typep src 'yaml-sequence)
      (loop for item across src
@@ -407,14 +418,41 @@ NON-FINITE :error signals YAML-ENCODE-ERROR instead (JSON has none)."
        (or (and (null tag) (eq style :plain))
            (equal tag +merge-tag+))))
 
+(defun %store-entry (ht k val)
+  "Store VAL under K in mapping HT. A repeated K goes through
+   JSON-PROTOCOL:STORE-MEMBER with *JSON-DUPLICATE-KEYS* (:backend and :last:
+   last wins; :first; :error signals YAML-DUPLICATE-KEY-ERROR, with
+   CONTINUE and USE-VALUE passed on to STORE-MEMBER's). A key `<<' merged in
+   is replaced and is no repeat."
+  (cond
+    ((not (nth-value 1 (gethash k ht)))
+     (%note-new-key ht k)
+     (setf (gethash k ht) val))
+    ((let ((merged (and *merged-keys* (gethash ht *merged-keys*))))
+       (and merged (remhash k merged)))
+     (setf (gethash k ht) val))
+    (t
+     (handler-bind ((json-protocol:json-duplicate-name-error
+                      (lambda (e)
+                        (unless (typep e 'yaml-duplicate-key-error)
+                          (restart-case
+                              (error 'yaml-duplicate-key-error
+                                     :name k :cause e
+                                     :message (format nil "duplicate mapping key ~S" k))
+                            (continue ()
+                              :report "Keep the first value."
+                              (invoke-restart (find-restart 'continue e)))
+                            (use-value (value)
+                              :report "Store another value."
+                              (invoke-restart (find-restart 'use-value e) value)))))))
+       (json-protocol:store-member ht k val json-protocol:*json-duplicate-keys*)))))
+
 (defun assign-map-entry (ht key val)
   "KEY is +MERGE-KEY+ only for a plain, untagged `<<' key: that merges.
 A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
   (if (eq key +merge-key+)
       (merge-mapping ht val)
-      (let ((k (stringify-key key)))
-        (%note-new-key ht k)
-        (setf (gethash k ht) val))))
+      (%store-entry ht (stringify-key key) val)))
 
 ;;; Explicit Core schema scalar tags: resolved tag -> function of the
 ;;; scalar text giving (values VALUE FITS-P).
@@ -490,13 +528,16 @@ A quoted \"<<\" is an ordinary string key (yaml-protocol#10)."
                      (format nil "collection tag ~A on scalar ~S" tag raw)))
       (t untagged))))
 
-(defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*))
+(defun compose-events (events &key all (tags *yaml-tags*) (ordered *decode-ordered*)
+                                (duplicate-keys json-protocol:*json-duplicate-keys*))
   "Build Lisp values from an event stream (YAML-EVENTS or boxed YAML-EVENT).
    Aliases are EQ to the anchored object. Collections are registered
    before they are filled so cycles work. ALL true → vector of documents.
    → (values TYPED RAW), as DECODE (TAGS: the tag registry, ORDERED:
-   mappings as alists in key order)."
-  (let ((*key-order* (and ordered (make-hash-table :test #'eq))))
+   mappings as alists in key order, DUPLICATE-KEYS: as DECODE)."
+  (let ((*key-order* (and ordered (make-hash-table :test #'eq)))
+        (json-protocol:*json-duplicate-keys* duplicate-keys)
+        (*merged-keys* (make-hash-table :test #'eq)))
     (%compose-events events all tags)))
 
 (defun %compose-events (events all tags)

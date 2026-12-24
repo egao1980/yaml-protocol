@@ -1805,8 +1805,9 @@
         (setf i (%json-ws text i))
         (multiple-value-bind (v j2) (%json-value text i (1+ depth))
           (unless j2 (return-from %json-object (values nil nil)))
-          (setf (gethash k ht) v
-                i (%json-ws text j2))))
+          (progn
+            (%store-entry ht k v)
+            (setf i (%json-ws text j2)))))
       (cond
         ((and (< i n) (char= (schar text i) #\}))
          (return (values ht (1+ i))))
