@@ -51,10 +51,10 @@
   "sha256:e2624ea30e06fdf8f5d99421a8b88c2af4d73cc4d481f901930e9ab13107109d"
   :registry "https://ghcr.io" :source-digest
   "sha256:03c4cf463aec2c0558628425618592e5af81fd69b4ae16159b260bb78a21b51e")
- (:system "json-protocol" :version "0.17.0" :index-digest
-  "sha256:567ace69db28805d31b95a254a7dccfbd39f46563f50b1f27526ecfe6d2b62a7"
+ (:system "json-protocol" :version "0.18.0" :index-digest
+  "sha256:01799ef9230c54109ec381f191dfbcab7e14b0db5c27dd3bf19db7ff45ce3180"
   :registry "https://ghcr.io" :source-digest
-  "sha256:acebec82425cdc68c8f7b5b05f7c257a2c363b904630fe24a552f49bcd5ce17f")
+  "sha256:aea4cde7111ad1e06e546de4c38956a585e3c7985b91c0a35c65ce5132569c97")
  (:system "rove" :version "0.13.3" :index-digest
   "sha256:0091f1a087230a6e0b7f916c4a6305b4d601ed5ac44029f2b92a3eaed7a5b51e"
   :registry "https://ghcr.io")
@@ -80,4 +80,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("yaml-protocol.asd"
-   "sha256:be46ab11bb15120af34b5433323e4bdc23682e507466aef752c33eb86fcc1090")))
+   "sha256:260e1028b17e96bb4501e98f0b3c6859024a5a64b3a0a694e1b67c825083d850")))
